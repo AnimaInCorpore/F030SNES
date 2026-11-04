@@ -259,6 +259,10 @@ class Program:
         self.mid_entries = {off for _, off, _ in listing.mid_labels}
         self.glitch_entries: set[int] = set()
         self.exit_links: dict = {}
+        # (target, ctx) -> {(jumper key, bytes pushed, jumper's esc)} of every
+        # tail jump into it: the emitter finds a jumped-to procedure's return
+        # frame below the jumper's pushes (emit.frame_size)
+        self.tail_entries: dict = {}
         self.dyn_callers: dict = {}
         self.seeds: set[int] = set()
         self.contexts: dict[int, set] = {}
@@ -561,6 +565,7 @@ class Program:
         tails = p.calls.setdefault(node, [])
         if (target, ctx) not in tails:
             tails.append((target, ctx))
+        self.tail_entries.setdefault((target, ctx), set()).add(((p.entry, p.ctx), len(st.stack), st.esc))
         link = self.exit_links.setdefault((target, ctx), set())
         entry = ((p.entry, p.ctx), st.dbr, st.dp)
         if entry not in link:
@@ -864,6 +869,21 @@ class Program:
                     if not self.aligned(t):
                         self.glitch_entries.add(t)
                     self.flow(p, node, "jump", t, State(**vars(s)))
+            return
+        if mn in ("RTS", "RTL") and addr in self.site_targets and len(s.stack) >= (2 if mn == "RTS" else 3):
+            # Push-and-return (`LDA tbl,Y : PHA : RTS`, Axelay's object
+            # init and state routines): the RTS goes to a pushed table entry
+            # + 1, listed in dispatch_targets.txt; a jump inside this
+            # procedure with the rest of the stack (F030SMW2's stack jumps).
+            # The emitter reads the target back from the 65816 stack.
+            n = 2 if mn == "RTS" else 3
+            p.dynamic[node] = f"stackjump {n}"
+            rest = s.stack[:-n]
+            for t in sorted(self.site_targets[addr]):
+                if not self.aligned(t):
+                    self.glitch_entries.add(t)
+                self.flow(p, node, "jump", t, State(s.m8, s.x8, s.d, s.dbr, s.e, rest, s.esc, s.dp,
+                                                    s.pesc, s.outer, s.switched))
             return
         if mn in ("RTS", "RTL", "RTI"):
             if s.stack:

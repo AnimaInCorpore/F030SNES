@@ -4905,3 +4905,46 @@ Found while starting the Axelay port (LoROM, no listing; details in
   `scripts/run_smkx.py` copies the ROM to both places; the info screen or
   the docs could say so, or the loader could try the program's own folder
   (the basepage's command path) first. Not changed in any port.
+
+## From games/axelay, 2026-11-04: tail-jumped frames, push-and-return, a tracer bank bug
+
+Found getting Axelay's attract demo past its object dispatch (details:
+`games/axelay/analysis/axelay.md`, "2026-11-04 (evening)"):
+
+- **`emit.frame_size` of a procedure entered by a jump with bytes pushed.**
+  Axelay's spawner pushes X, then `JML [$0000]`/`JMP ($0000)` to a handler,
+  which ends `JML $02BEED`, where a `PLA` takes X back. The handler has no
+  caller, so `frame_size` answered "2 (JSR)", and `esc_fix` dropped a 68k
+  return address at that `PLA`, the spawner's own. The spawner's `RTL` then
+  returned to garbage (address error, reported at the `RTL`). Recognised by
+  `addq.l #4,sp` at a pull of bytes the jumper had pushed. Fix: the
+  analysis records every tail jump's push depth and the jumper's escape
+  (`analyze.tail_entries`); `emit.frame_size` takes the jumper's frame +
+  pushed − already pulled, through all tail jumps at once
+  (`emit.tail_frames`), and skips jumps made after the jumper had pulled its
+  own frame. Files: axelay's `tools/smkx/analyze.py` (`tail_entries`,
+  `tail_call`) and `tools/smkx/emit.py` (`frame_size`, `tail_frames`). In
+  Axelay it changed 45 places, all of them dropped `addq.l #4,sp`; diff the
+  generated sources before and after to see what it changes in a game.
+- **Push-and-return dispatch** (`LDA tbl,Y : PHA : RTS`) translated as a
+  plain return skips the routine the RTS goes to and leaves the caller's
+  return address on the 65816 stack, so a later pull gets the wrong bytes
+  (Axelay: the spawner's stream pointer, then a jump to `$000000`). Look for
+  "RTS with 2 bytes still pushed" in the report. Axelay took over
+  F030SMW2's stack jumps (`rt_stackjump`, `emit.stack_jump`, the analysis'
+  "stackjump" node), with the targets as per-site lists of the RTS address
+  in `dispatch_targets.txt` instead of `jumps.txt` tables (no listing); its
+  tracer follows them. Files: axelay's `falcon/smkx_rt.s`/`.i`,
+  `tools/smkx/analyze.py`, `tools/smkx/emit.py`, `tools/axl_trace.py`.
+- **Tracer: `JMP (abs)` targets lie in the program bank.** For the
+  `LDA tbl,Y : STA $00 : JMP ($0000)` idiom the tracer built the targets
+  in the table's bank (`(tb if tb else bank) | w`); a table in data bank
+  `$01` for code in bank `$02` gave "no plausible entries". Also: the
+  tracer's `tables.txt` writer crashed (`KeyError`) on a site whose targets
+  come from `dispatch_targets.txt`. Fix in `tools/axl_trace.py`.
+- **Debugging a wild jump:** `--debug-except autostart,illegal,address,bus`
+  plus `hi cpu 256` in a `--parse` file stops Hatari's debugger before the
+  program's own exception handler; `hi 120` shows the 68k code that led
+  there. Text base = WRAM host address − `smkx_wram`'s offset in the map.
+
+Status here: stack jumps are this copy's (axelay took them over). This copy's `frame_size` follows tail-call links but adds no push depth: a procedure reached by a tail jump with bytes pushed gets the jumper's frame. Take over axelay's `frame_size`/`tail_frames` and `analyze.tail_entries` if such a jump exists ("dynamic jump with N bytes pushed" in the report).

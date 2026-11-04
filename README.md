@@ -29,7 +29,7 @@ reference renderer.
 | Final Fantasy VI (Japan v1.0) | [games/ff6](games/ff6/README.md) | HiROM | title, opening, first dialogue at Narshe |
 | Super Mario All-Stars | [games/smas](games/smas/README.md) | LoROM | set up; translation not started |
 | Super Castlevania IV | [games/sciv](games/sciv/README.md) | LoROM | intro, title, name entry, stage 1 |
-| Axelay | [games/axelay](games/axelay/README.md) | LoROM | intro story and title screen |
+| Axelay | [games/axelay](games/axelay/README.md) | LoROM | intro story, title screen, attract demo running |
 
 The states are measured in the patched Hatari (see below); speed on a real
 Falcon has not been measured for most of them. Each game's `README.md`,

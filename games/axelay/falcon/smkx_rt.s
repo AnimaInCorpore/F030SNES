@@ -42,7 +42,7 @@
 	xdef	rt_rb,rt_rw,rt_wb,rt_ww,rt_iorb,rt_iorw,rt_iowb,rt_ioww
 	xdef	rt_pages_r,rt_pages_w,rt_nmitimen,rt_logging,rt_r2180,rt_w2180,rt_dbr,rt_lotab,rt_hitab
 	xdef	rt_setdbr,rt_bit8,rt_bit16,rt_mvn,rt_mvp,rt_sei,rt_cli,rt_vf
-	xdef	rt_dispatch,rt_probe,rt_trap,rt_unsupported,rt_badtable,rt_badexit,rt_noreturn,rt_tableoob
+	xdef	rt_dispatch,rt_probe,rt_trap,rt_unsupported,rt_badtable,rt_badexit,rt_noreturn,rt_tableoob,rt_stackjump
 	xdef	rt_setsp,rt_ramjml,rt_plpwidth,rt_dreg,rt_ramcode,rt_ovlcheck,rt_lastp,rt_ovlmatch
 	xdef	smkx_wram,smkx_rom
 
@@ -2499,6 +2499,25 @@ rt_badtable:
 	move.l	d1,rt_fault_arg
 	lea	msg_badtable,a0
 	bra	rt_fatal_arg
+
+; rt_stackjump (F030SMW2): an RTS/RTL to a table entry the routine pushed.
+; d6.l = bank:address the RTS goes to, a0 = the site's table (dc.w count,
+; then dc.l address,label), (sp) = the 65816 site, d5 = the CCR to restore.
+rt_stackjump:
+	move.w	(a0)+,d7
+	bra.s	.next
+.cmp:	cmp.l	(a0)+,d6
+	beq.s	.hit
+	addq.l	#4,a0
+.next:	dbra	d7,.cmp
+	move.l	d6,rt_fault_arg
+	move.l	(sp),rt_io_caller
+	lea	msg_stackjump,a0
+	bra	rt_fatal_arg
+.hit:	addq.l	#4,sp
+	movea.l	(a0),a0
+	move.w	d5,ccr
+	jmp	(a0)
 rt_badexit:				; (sp) = the 65816 call site, a0 = exit id
 	move.l	a0,rt_fault_arg
 	move.l	(sp),rt_io_caller
@@ -4070,6 +4089,7 @@ msg_updtrap:		dc.b	"SMKX DSP-1 program reached an untranslated branch at $",0
 msg_unsupported:	dc.b	"SMKX UNSUPPORTED instruction at $",0
 msg_noreturn:		dc.b	"SMKX return to a call site with no continuation at $",0
 msg_badtable:		dc.b	"SMKX jump-table entry is not code, X = $",0
+msg_stackjump:		dc.b	"SMKX stack jump to an unlisted target $",0
 msg_badexit:		dc.b	"SMKX callee returned in an unexpected context, exit id $",0
 msg_tableoob:		dc.b	"SMKX jump table index past the translated table: X $",0
 msg_stk68:		dc.b	10,"SMKX 68k stack (text offsets): ",0

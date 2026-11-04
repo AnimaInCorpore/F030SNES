@@ -989,14 +989,54 @@ class Emitter:
         return []
 
     def frame_size(self, key):
-        kinds = {self.prog.procs[ck].insns[site].mnem for ck, cn, site in self.prog.callers.get(key, ())}
-        if kinds == {"JSR"}:
-            return 2
-        if kinds == {"JSL"}:
-            return 3
-        if not kinds:
+        """Bytes below this procedure's entry down to and including its 68k
+        return frame. From its callers (JSR 2, JSL 3); for a procedure
+        entered by a tail jump, the jumper's frame plus what the jumper had
+        pushed at the jump, less what it had already pulled below its own
+        entry. Axelay's object spawner ($02BE8F) jumps to its handlers with
+        X pushed (frame 2 + 3); the handlers pull it back at $02BEED."""
+        frames = self.__dict__.get("_frames")
+        if frames is None:
+            frames = self._frames = self.tail_frames()
+        sizes = frames.get(key)
+        if not sizes:
             return 2          # pointer dispatch sites are all JSR (abs,x)
-        return None
+        return next(iter(sizes)) if len(sizes) == 1 else None
+
+    def tail_frames(self) -> dict:
+        """Frame sizes of every procedure, carried along tail jumps until
+        nothing changes. A procedure with two different sizes gets {None}
+        (unknown), which also ends a cycle that would keep growing."""
+        prog = self.prog
+        frames: dict = {}
+        for key, sites in prog.callers.items():
+            frames[key] = {3 if prog.procs[ck].insns[site].mnem == "JSL" else 2 for ck, cn, site in sites}
+            if len(frames[key]) > 1:
+                frames[key] = {None}
+        changed = True
+        while changed:
+            changed = False
+            for key, entries in prog.tail_entries.items():
+                have = frames.setdefault(key, set())
+                if have == {None}:
+                    continue
+                for jkey, pushed, esc in entries:
+                    for f in list(frames.get(jkey, ())):
+                        if f is not None and esc >= f:
+                            # the jumper had pulled its own frame (and its
+                            # 68k return address): what lies below is its
+                            # caller's, which this jump says nothing about
+                            # (Axelay $05F57A: PLA / JML $02BE81 when the
+                            # object list is full)
+                            continue
+                        v = None if f is None else f - esc + pushed
+                        if v not in have:
+                            have.add(v)
+                            changed = True
+                if len(have) > 1:
+                    have.clear()
+                    have.add(None)
+        return frames
 
     def width_fix(self, key, p, node, st) -> list[str]:
         """PLP switching the index registers to 8 bits clears their high bytes."""
@@ -1150,6 +1190,8 @@ class Emitter:
             split = self.plp_split(key, p, node, st, nxt)
             if split is not None:
                 return split
+        if mn in ("RTS", "RTL") and p.dynamic.get(node, "").startswith("stackjump"):
+            return self.stack_jump(key, p, node, st, mn)
         if mn in ("RTS", "RTL", "RTI"):
             out = []
             ex = self.exit_ctx_of(p, node, st)
@@ -1161,6 +1203,28 @@ class Emitter:
         if mn in ("BRK", "COP", "STP", "WDM", "WAI"):
             return [f"\tpea\t{hx(addr)}", "\tjmp\trt_trap"]
         return None
+
+    def stack_jump(self, key, p, node, st, mn):
+        """RTS/RTL to a table entry the routine pushed (dispatch_targets.txt):
+        the target is read back from the 65816 stack and looked up in a
+        table of this site's destinations (rt_stackjump). From F030SMW2."""
+        label = f"s{self.pid[key]}_{self.node_index[key][node]}"
+        dests = {}
+        for dst in self.succ(p, node, "jump"):
+            dests.setdefault(dst[0], self.node_label(key, dst))
+        self.tables.append(f"{label}:")
+        self.tables.append(f"\tdc.w\t{len(dests)}")
+        for t in sorted(dests):
+            self.tables.append(f"\tdc.l\t{hx(t)},{dests[t]}")
+        n = 3 if mn == "RTL" else 2
+        out = ["\tmove.w\tccr,d5"]
+        if mn == "RTL":
+            out += ["\tmoveq\t#0,d6", "\tmove.b\t3(a6),d6", "\tswap\td6"]
+        else:
+            out += [f"\tmove.l\t#{hx(node[0] & 0xFF0000)},d6"]
+        out += ["\tmove.w\t1(a6),d7", "\tror.w\t#8,d7", "\taddq.w\t#1,d7", "\tmove.w\td7,d6",
+                f"\taddq.l\t#{n},a6", f"\tlea\t{label},a0", f"\tpea\t{hx(node[0])}", "\tjmp\trt_stackjump"]
+        return out
 
     def ramcode(self, key, p, node, st, d, nxt, live):
         """A JSR/JSL/JMP/JML into code the game built in WRAM: rt_ramcode

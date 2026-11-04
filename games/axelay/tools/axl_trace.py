@@ -233,6 +233,16 @@ class Trace:
                     self.push(tg, m, x, e, ps, f"table jump at ${ca:06X}", dbr, ctx)
                 return
             elif mn in ("RTS", "RTL"):
+                if canon(ca) in SITE_LISTS:
+                    # push-and-return (`LDA tbl,Y : PHA : RTS`): the RTS
+                    # jumps to a listed entry + 1, whose own return is this
+                    # routine's (dispatch_targets.txt)
+                    ents = sorted(SITE_LISTS[canon(ca)])
+                    self.tables[canon(ca)] = ents
+                    for tg in ents:
+                        self.label(tg, "loc")
+                        self.push(tg, m, x, e, ps, f"stack jump at ${ca:06X}", dbr, ctx)
+                    return
                 self.returned(ctx, m, x, e)
                 return
             elif mn in ("RTI", "BRK", "COP", "STP", "WDM"):
@@ -310,7 +320,6 @@ class Trace:
             self.problems.append(f"${site:06X}: indirect {op[1]} through ${v:04X}: no table found")
             return []
         self.table_sites[site] = tab
-        tb = tab & 0xFF0000
         ents = []
         t = tab
         low = 1 << 24
@@ -325,7 +334,7 @@ class Trace:
                     break                            # not a ROM bank of this 1 MiB LoROM
                 tgt = (b << 16) | w
             else:
-                tgt = (tb if tb else bank) | w
+                tgt = bank | w                       # JMP (abs,X) and JMP (abs) stay in the program bank, wherever the table is
             if w < 0x8000 or not self.plausible(tgt, None if e is None else (1 if e else 0) if False else 0 if e == 0 else 1, 0 if e == 0 else 1):
                 break
             if canon(t) in self.insn or (canon(t) in self.labels and t != tab) or (t != tab and canon(t) in self.stops):
@@ -437,7 +446,9 @@ def main() -> None:
            f"indirect tables guessed: {len(t.tables)} ({sum(len(v) for v in t.tables.values())} entries)"]
     cov += [f"bank {b:02X}: {p:5} / 32768 ({100 * p / 32768:5.1f}%)" for b, p in enumerate(per)]
     (out / "coverage.txt").write_text("\n".join(cov) + "\n")
-    tl = [f"site ${s:06X} table ${t.table_sites[s]:06X}: " + " ".join(f"${e:06X}" for e in v)
+    # sites listed in dispatch_targets.txt have no table address of their own
+    tl = [(f"site ${s:06X} table ${t.table_sites[s]:06X}: " if s in t.table_sites else f"site ${s:06X} listed: ")
+          + " ".join(f"${e:06X}" for e in v)
           for s, v in sorted(t.tables.items())]
     (out / "tables.txt").write_text("\n".join(tl) + "\n")
     (out / "reasons.txt").write_text("\n".join(f"${a:06X} {w}" for a, w in sorted(t.reason.items())) + "\n")

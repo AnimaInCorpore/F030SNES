@@ -16,8 +16,9 @@ Cartridge: LoROM, 1 MiB, no coprocessor. ROM MD5 `699bbdffab13c41fa8d4a9b3c25d60
   story text, the Axelay fly-in) and reaches the title screen, matching
   snes9x. Before the intro, the sound upload takes ~700 frames (about 80,000
   port handshakes): speed work, not a bug.
-- After the title, the attract demo stops at an untranslated object handler
-  ($02BF03, see `ROADMAP.md`).
+- After the title, the attract demo runs past frame 23,000 without a stop
+  (fast-forwarded in the patched Hatari). The object handlers are listed
+  from the game's tables; not yet checked picture by picture against snes9x.
 - The fixes so far and how they were found: [analysis/axelay.md](analysis/axelay.md).
 
 ## Build and run
