@@ -4877,3 +4877,31 @@ about 11.6 MiB (text+data+bss) of the 14 MiB. Smoke run in the patched Hatari (`
 frames run to $B11 and stop at the known `stack jump to an unlisted target $000FCACB` (translated SuperFX code,
 see ROADMAP.md), no new trap. Not run on a real Falcon, and the `--natfeats false` path (log file written) was not
 exercised in the emulator here.
+
+## From games/axelay, 2026-11-04: three shared-code findings (LoROM table lengths, `wide_index.txt`, ROM lookup from AUTO)
+
+Found while starting the Axelay port (LoROM, no listing; details in
+`games/axelay/analysis/axelay.md`):
+
+- **`tables.txt` lengths never matched on LoROM.** `analyze.table_targets`
+  and `rom_table` look a length up as `bank << 16 | (ROM offset & $FFFF)`,
+  which is the table's SNES address only on HiROM. On LoROM an entry
+  `$009398 26` was ignored and the jump table stayed one entry long ("jump
+  table index past the translated table"). Fix in axelay's
+  `tools/smkx/analyze.py`: key by the table's SNES address (`table_addr &
+  $7FFFFF`), the old key kept as a fallback. Not yet in this copy: take over
+  `table_targets`/`rom_table` from `../axelay/tools/smkx/analyze.py`. Matters
+  for the LoROM ports (smk, smw, smw2, smas, sciv); HiROM ports unaffected.
+- **`wide_index.txt` is no translation input** in the Makefile's `*_PY` list
+  (sciv's copy, so axelay's at first): an edit changes nothing until
+  something else retranslates. Fix: add it (axelay also adds `vectors.txt`,
+  its per-game interrupt entry widths). Scanning the listing for `dp,x` /
+  `dp,y` after `LDX/LDY #$21xx/$42xx/$43xx` found Axelay's 33 DMA set-up
+  sites, the cause of its all-black screen.
+- **The ROM is looked up in the current directory.** `falcon/smkx_info.s`
+  opens the bare name; a program started from `AUTO` runs in the drive's
+  root, so a ROM next to it in `AUTO` is "not found". Recognised on the
+  Windows runner, which stages the program in `<tag>-drive/AUTO`. Axelay's
+  `scripts/run_smkx.py` copies the ROM to both places; the info screen or
+  the docs could say so, or the loader could try the program's own folder
+  (the basepage's command path) first. Not changed in any port.

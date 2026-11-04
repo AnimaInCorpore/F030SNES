@@ -1,0 +1,5 @@
+# Entry widths for interrupt handlers that use a width before they set one.
+# "irq x16" / "nmi m8 x16": m/x followed by 8 or 16. Default: unknown.
+# Axelay's IRQ ($008E20): LDA $1E30 / ASL / TAX / PHX / JSR ($8E49,X) / PLX;
+# the index is below $100, so both X widths behave alike.
+irq x16

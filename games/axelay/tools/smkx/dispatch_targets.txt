@@ -1,0 +1,22 @@
+# Dispatch targets the listing does not mark as address-taken: raw words in
+# data tables, reached through JSR/JMP (!ContextDependentTable,x).
+# One $BBAAAA per line.
+
+# Per-site target lists ("$SITE: $T1 $T2 ..."): a dispatch the listing gives
+# no table for, or whose table the analysis cannot find.
+# CheckBattleEnd ($C247E0): JMP (BattleEndTbl-2,X), X = 2 * the special event
+# number (1-6), so the table starts one word after the operand.
+# Axelay: empty until the program is analysed (ROADMAP.md).
+
+# Axelay's IRQ dispatcher ($008E20): JSR ($8E49,X), X = 2 * $1E30. The table
+# holds 26 words (to $8E7C, the first handler follows it); the tracer's
+# plausibility test stopped after the first. Raster splits of every scene.
+$008E37: $008E7D $008E7E $008E9F $008ED0 $008EED $008F07 $008F21 $008F2F $008F39 $008F6E $008F9D $009038 $009040 $0090A4 $0090ED $00910B $009126 $00914A $00918D $0091F1 $009229 $009268
+
+# Scene dispatcher ($009371): JMP ($9398,X), X = 2 * $00D2. 26 words, up to the
+# first handler ($93CC); the tracer kept one. Hit after the title (X = $10).
+$009371: $0093CC $0093CF $00941B $009420 $009432 $009450 $0094A5 $0094CC $0094E3 $0094F7 $00950E $0095A4 $0095B8 $0095D1 $0095F0 $00960D $00963A $009655
+
+# JMP ($971B,X) at $009715: 18 words up to the first handler ($973F); the tracer kept 3.
+$009715: $009741 $00973F $0099B4 $009A89 $0099F6 $009AD6 $00984B $009745 $0097C8 $0098F1 $009A37 $009AB2 $009B1E $009B42 $009AFA $009992 $009A5D $009A73
+

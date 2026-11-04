@@ -16,7 +16,7 @@ GAMES := \
 	ct:ctx:ctx/CTX.TOS \
 	ff6:ff6x:ff6x/FF6X.TOS \
 	smas:smasx:smasx/SMASX.TOS \
-	sciv:scivx:scivx/SCIVX.TOS
+	sciv:scivx:scivx/SCIVX.TOS \n	axelay:axlx:axlx/AXLX.TOS
 
 name = $(word 1,$(subst :, ,$(1)))
 target = $(word 2,$(subst :, ,$(1)))

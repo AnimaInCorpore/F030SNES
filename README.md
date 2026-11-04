@@ -29,6 +29,7 @@ reference renderer.
 | Final Fantasy VI (Japan v1.0) | [games/ff6](games/ff6/README.md) | HiROM | title, opening, first dialogue at Narshe |
 | Super Mario All-Stars | [games/smas](games/smas/README.md) | LoROM | set up; translation not started |
 | Super Castlevania IV | [games/sciv](games/sciv/README.md) | LoROM | intro, title, name entry, stage 1 |
+| Axelay | [games/axelay](games/axelay/README.md) | LoROM | intro story and title screen |
 
 The states are measured in the patched Hatari (see below); speed on a real
 Falcon has not been measured for most of them. Each game's `README.md`,
@@ -38,7 +39,7 @@ Falcon has not been measured for most of them. Each game's `README.md`,
 Mario Kart's graphics, © 1992 Nintendo. The game titles named here are
 trademarks of their owners: Nintendo (Super Mario Kart, Super Mario World,
 Yoshi's Island, Donkey Kong Country, Super Mario All-Stars), Square Enix
-(Chrono Trigger, Final Fantasy VI) and Konami (Super Castlevania IV). This
+(Chrono Trigger, Final Fantasy VI) and Konami (Super Castlevania IV, Axelay). This
 project is not affiliated with or endorsed by any of them.
 
 ## Download

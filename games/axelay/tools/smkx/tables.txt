@@ -1,0 +1,19 @@
+# Jump tables whose length the listing cannot tell, so the translator would
+# cut them short: the table's handlers lie in bytes the disassembly kept as
+# incbin (analyze.rom_table stops at the first of them), or the listing puts
+# a label inside the table (both readers stop there). "$BBAAAA count"
+# (words) per line. Found by comparing each table read with the run of ROM
+# words that name listed code; scripts/table_audit.py does it.
+#
+# Audited 2026-09-29 (scripts/table_audit.py on FF6): no entries needed. The 13
+# tables it lists are all followed by a neighbouring table with its own label
+# (DrawCharGaugeTbl / DrawCharHPMPTbl, AICondTbl / AICmdTbl, ...), which is what
+# the reader stops at.
+# Axelay: empty until the program is analysed (ROADMAP.md).
+
+# Axelay: the scene dispatcher table (JMP ($9398,X) at $009371), 26 words.
+$009398 26
+# The IRQ handler table (JSR ($8E49,X) at $008E37), 26 words.
+$008E49 26
+# JMP ($971B,X) at $009715, 18 words.
+$00971B 18

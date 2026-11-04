@@ -1,0 +1,39 @@
+# Instructions whose `dp,x` / `dp,y` index is a full 16-bit address (D = 0 and X
+# up to $FFFF: the registers, ROM or WRAM): resolved at run time (emit.py).
+# One $BBAAAA per line.
+
+# Axelay: DMA channel setup through LDX #$4300 / STA $0n,X (found by scanning the trace listing
+# for dp,x / dp,y after LDX/LDY #$21xx/#$42xx/#$43xx, 2026-11-04).
+$008812   # sta $00,x with X = $4300
+$008816   # sta $01,x with X = $4300
+$00881A   # sta $04,x with X = $4300
+$008820   # sta $02,x with X = $4300
+$008824   # sta $05,x with X = $4300
+$008841   # sta $00,x with X = $4300
+$008845   # sta $01,x with X = $4300
+$008849   # sta $04,x with X = $4300
+$00884F   # sta $02,x with X = $4300
+$008853   # sta $05,x with X = $4300
+$008870   # sta $00,x with X = $4300
+$008874   # sta $01,x with X = $4300
+$008878   # sta $04,x with X = $4300
+$00887E   # sta $02,x with X = $4300
+$008882   # sta $05,x with X = $4300
+$0088AB   # sta $00,x with X = $4300
+$0088AF   # sta $01,x with X = $4300
+$0088B3   # sta $04,x with X = $4300
+$0088B9   # sta $02,x with X = $4300
+$0088C5   # sta $05,x with X = $4300
+$02803F   # sta $00,x with X = $4300
+$028043   # sta $01,x with X = $4300
+$028047   # sta $04,x with X = $4300
+$02804D   # sta $02,x with X = $4300
+$028051   # sta $05,x with X = $4300
+$02806C   # sta $02,x with X = $4300
+$028070   # sta $05,x with X = $4300
+$02808C   # sta $00,x with X = $4300
+$028090   # sta $01,x with X = $4300
+$028094   # sta $04,x with X = $4300
+$0280AA   # sta $02,x with X = $4300
+$0280AF   # sta $05,x with X = $4300
+$0280CA   # sta $05,x with X = $4300

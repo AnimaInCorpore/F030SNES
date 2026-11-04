@@ -43,6 +43,11 @@ GAMES = {
         title="Super Castlevania IV (USA)",
         state="intro, title menu, name entry and stage 1",
         files=[("SCIV.SFC", "the game's ROM")]),
+    "axelay": dict(
+        target="axlx", program="axlx/AXLX.TOS", make_vars=[],
+        title="Axelay (USA)",
+        state="intro story and title screen; the attract demo stops at an untranslated object handler",
+        files=[("AXELAY.SFC", "the game's ROM")]),
 }
 
 # The keyboard is pad 1 in every port (falcon/smkx_rt.s, the ACIA handler).

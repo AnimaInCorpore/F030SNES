@@ -1,0 +1,12 @@
+# 65816 addresses that report once, with the frame number, when first run.
+# Axelay: empty until the program is analysed (ROADMAP.md).
+$008202   # streamed DMA of decompressed data to VRAM
+$00892B   # LZ decompressor
+$008939   # LZ decompressor, resume
+$00880D   # VRAM DMA block
+$0096A0   # DMA
+$00AC07   # DMA
+$00A4F7   # scene setup (mode 1, four LZ loads to $7F8000-$7FE000)
+$008E20   # IRQ
+$00800E
+$009C30
