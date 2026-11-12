@@ -1,4 +1,5 @@
 /* The list compositor's planner: see lc_plan.h. */
+#include <stddef.h>
 #include "lc_plan.h"
 
 /* Checkpoint timing (1/38400 s, Falcon builds only: LC_PROF set by the build): [0] replay, [1] VRAM, [2] layers,
@@ -25,10 +26,16 @@ uint32_t lc_prof[10];
 #define NGR LC_NGR
 #define WINW LC_WINW
 
-/* The pixels a window hides, per layer (BG1-4, OBJ) of one row: ppu_win_spans' spans {x, length}. */
+/* The pixels a window hides, per layer (BG1-4, OBJ) of one row (from ppu_win_spans; F030SMW's edge rule, below). */
 typedef struct { uint8_t n[5]; int16_t sp[5][3][2]; } WinRow;      /* spans {from, to) in screen x; one touching the row's edge goes on beyond it */
-static WinRow winrows[3][PPU_H];        /* per plan, two sets: this frame's and the last one's (a third for lc_covers) */
-static uint8_t winwl[3][PPU_H];         /* per row, the layers a window masks (bit i); valid when State.wany */
+static WinRow winrows[2][PPU_H];        /* per plan, two sets: this frame's and the last one's */
+static uint8_t winwl[2][PPU_H];         /* per row, the layers a window masks (bit i); valid when State.wany */
+typedef struct {
+    uint8_t r[0x34];
+    uint16_t bgofs[8], m7ofs[2];
+    int16_t m7[6];
+    uint8_t fixed[3];
+} FixedRow;
 
 typedef struct {
     uint8_t r[0x100];
@@ -36,6 +43,11 @@ typedef struct {
     uint8_t oam[PPU_OAM_BYTES];
     const uint8_t *oam_p;               /* the OAM buffer the first row was composed with */
     int uniform, vis, rows_win, rows_mos, blank;
+    int math_bad, cgram_bad;             /* visible rows need colour changes the ring cannot represent */
+    int fixed, gfx_bad, cur_kind, color;
+    int split;                          /* lc_split_ring: rows differ in mode/layers/vertical origin but the ring still serves the anchor rows */
+    int nofill;                         /* lc_covers: fill_rows leaves the planner's buffers alone */
+    int brow;                           /* from this row on forced blank (an IRQ's INIDISP write) shows nothing: PPU_H when never */
     uint8_t varmask;                    /* layers whose horizontal scroll differs between rows (HDMA) */
     uint8_t wb, wany;                   /* the window rows' buffer (winrows[wb], winwl[wb]); some row has a window masking a layer */
     uint8_t cur_wl;                     /* the window state the rows being filled have */
@@ -43,6 +55,11 @@ typedef struct {
     uint16_t cur_h[4];
     int last_row;
     uint16_t rowh[4][PPU_H];            /* those layers' horizontal scroll by row (filled for all four once any varies) */
+    /* The per-row configurations of the fixed screen plan and the split ring, last: ~20 KB that st_bytes() leaves out
+     * (not cleared, kept or filled) when neither is on (F030CT's planner took twice the 68030 time with them). */
+    uint8_t odd[PPU_H];                 /* split: rows whose configuration is not the anchor's: composed whenever anything changed */
+    uint8_t rowkind[PPU_H];
+    FixedRow cur_fixed, fixedrows[PPU_H];
 } State;
 
 typedef struct {
@@ -52,9 +69,18 @@ typedef struct {
     int wx, wy;                         /* world origin of the window, unwrapped */
     uint32_t bits[N / 32];              /* the ring's groups the last frame composed (bit i: group i) */
     int nset;                           /* how many */
+    uint32_t blank[N / 32];             /* the ring's groups the last picture showed in its blank rows (forced blank from an IRQ) */
+    int nblank;                         /* any */
 } Prev;
 
 static Prev pv;
+
+static int rows_kept(void);
+/* The bytes of a State the planner clears and keeps: without the fixed screen plan and the split ring, not the rows. */
+static unsigned st_bytes(void)
+{
+    return rows_kept() ? (sizeof(State) + 3) & ~3u : (offsetof(State, odd) + 3) & ~3u;
+}
 
 /* the non-blank cells of the layers that move in the ring, below */
 typedef struct {
@@ -102,9 +128,27 @@ static int differs(const uint8_t *a, const uint8_t *b, int n)
 
 /* ---- the frame's register state ----------------------------------------- */
 
-/* The changes-only replay calls back at row 0 and at every row where a register the planner reads changes (HDMA,
- * IRQ writes): one call means a uniform frame. The windows and mosaic are read at row 0 (a window enabled by a
- * register change mid-frame makes the DSP planner ask for its window program, which the compositor refuses). */
+/* Replay captures visible row configurations, including row-0 HDMA. The
+ * retained ring handles scroll/windows; mode, layer and vertical-origin
+ * changes select a conservative fixed screen plan. */
+/* 1: HDMA splits of mode, layers or vertical origin keep the ring: the most common row configuration anchors it, the other
+ * rows (the HUD, a changed colour band) are composed whenever anything changed (analysis/list-compositor-smw.md). */
+#ifndef LC_SPLIT_RING
+#define LC_SPLIT_RING 0
+#endif
+int lc_split_ring = LC_SPLIT_RING;
+/* 1: Mode 7 rows, half-subscreen colour math and HDMA splits of mode, layers or vertical origin take the fixed screen plan
+ * (F030SCIV); 0: such frames are not covered and go to the exact renderer, as in F030CT, whose planner they cost far more
+ * 68030 time than they saved there (analysis/porting-notes.md, the merged renderer). */
+#ifndef LC_FIXED
+#define LC_FIXED 1
+#endif
+int lc_fixed_screen = LC_FIXED;
+static int rows_kept(void)
+{
+    return lc_fixed_screen || lc_split_ring;
+}
+uint32_t lc_fixed_why;                  /* why the last frame took the fixed plan: 1 Mode 7 row, 2 colour math, 3 a register that decides the layout, 4 a vertical scroll */
 uint32_t lc_diff;                       /* the first register that made rows differ: reg << 16 | row << 8 | value; 1 << 24: a vertical scroll */
 
 /* The window state of a replay state: the layers masked and their hidden spans. */
@@ -130,28 +174,90 @@ static void win_of(const PpuRegs *s, uint8_t *wl, WinRow *wr)
 /* Rows y0..y1-1 take the state being captured: the horizontal scrolls and the windows. */
 static void fill_rows(State *c, int y0, int y1)
 {
+    if (c->nofill) return;
     for (int y = y0; y < y1; y++) {
+        if (rows_kept()) {
+            c->rowkind[y] = (uint8_t)c->cur_kind;
+            copy_bytes(&c->fixedrows[y], &c->cur_fixed, sizeof c->cur_fixed);
+        }
         for (int b = 0; b < 4; b++) c->rowh[b][y] = c->cur_h[b];
         winwl[c->wb][y] = c->cur_wl;
         if (c->cur_wl) winrows[c->wb][y] = c->cur_win;
     }
 }
 
+/* Exact visible configuration, excluding transfer addresses and write
+ * latches. Retaining fixed rows must compare replayed HDMA, not table pointers. */
+static void fixed_row(FixedRow *d, const PpuRegs *s)
+{
+    static const uint8_t regs[] = {0,1,5,6,7,8,9,10,11,12,0x1A,
+        0x23,0x24,0x25,0x26,0x27,0x28,0x29,0x2A,0x2B,0x2C,0x2D,0x2E,0x2F,0x30,0x31,0x33};
+    for (unsigned i = 0; i < sizeof regs; i++) d->r[regs[i]] = s->r[regs[i]];
+    copy_bytes(d->bgofs, s->bgofs, sizeof d->bgofs);
+    copy_bytes(d->m7, s->m7, sizeof d->m7);
+    copy_bytes(d->m7ofs, s->m7ofs, sizeof d->m7ofs);
+    copy_bytes(d->fixed, s->fixed, sizeof d->fixed);
+}
+
 static void cap_fn(void *ctx, int row, const PpuRegs *s)
 {
     State *c = ctx;
+    int mode = s->r[0x05] & 7;
+    if (!(s->r[0x00] & 0x80)) {
+        if (mode != 0 && mode != 1 && mode != 7) c->gfx_bad |= 0x20;
+        if (mode != 7 && (s->r[0x05] & 0xF0)) c->gfx_bad |= 0x40;
+        if ((s->r[0x06] & 0xF0) && (s->r[0x06] & 0x0F & s->r[0x2C])) c->rows_mos = 1;
+        if (mode == 7) {
+            if (!lc_fixed_screen) c->gfx_bad |= 0x20;
+            c->fixed = 1;
+            lc_fixed_why = 1;
+            if (ppu_win_layers(s) || (s->r[0x33] & 0x40)) c->gfx_bad |= 0x20; /* no M7 windows/EXTBG */
+        }
+    }
+    if (lc_refuse_math && !(s->r[0x00] & 0x80)) {
+        if (((s->r[0x30] >> 4) & 3) != 3 && (s->r[0x31] & 0x3F)) {
+            uint32_t sub = ppu_sub_cfg(s, s->cgram);
+            if (sub && !(sub & 0x40000) && lc_fixed_screen) { if (lc_split_ring) c->split = 1; else { c->fixed = 1; lc_fixed_why = 2; } c->color = 1; }
+            else c->math_bad = 1;
+        }
+        if (s->cgwrites) c->cgram_bad = 1;
+    }
     if (c->vis++) {
+        /* an IRQ that forces blank (CT's, at the bottom of the field screen, with its VRAM writes) ends the picture: nothing
+         * from this row on is visible, so no register matters any more, unless the display comes back on */
+        if (c->brow < PPU_H) {
+            if (!(s->r[0x00] & 0x80)) { c->uniform = 0; lc_diff = (uint32_t)row << 8; }
+            return;
+        }
+        if ((s->r[0x00] & 0x80) && !(c->r[0x00] & 0x80)) {
+            fill_rows(c, c->last_row, row);
+            c->last_row = row;
+            c->brow = row;
+            return;
+        }
         /* later rows: only the horizontal scroll of a layer may differ (an HDMA channel on $210D-$2114's H registers), the
          * window registers ($2123-$212B, $212E, $212F: their effect is in the window rows) and the registers that hold no
          * picture state (the CGRAM and scroll latches); anything else makes the rows differ */
         for (int i = 0; i < 0x100; i++) {
             if ((i >= 0x0D && i <= 0x14) || i == 0x21 || i == 0x22 || (i >= 0x23 && i <= 0x2B) || i == 0x2E || i == 0x2F) continue;
+            if (i == 0x05 || (i >= 0x07 && i <= 0x0C) || (i >= 0x1A && i <= 0x20) || i == 0x2C || i == 0x30 || i == 0x31) {
+                if (s->r[i] != c->r[i]) {
+                    if (!lc_fixed_screen && !lc_split_ring) { c->uniform = 0; lc_diff = (uint32_t)i << 16 | (uint32_t)row << 8 | s->r[i]; return; }
+                    if (lc_split_ring) c->split = 1; else { c->fixed = 1; lc_fixed_why = 3; }
+                }
+                continue;
+            }
             if (s->r[i] != c->r[i]) { c->uniform = 0; lc_diff = (uint32_t)i << 16 | (uint32_t)row << 8 | s->r[i]; return; }
         }
         for (int b = 0; b < 4; b++)
-            if (s->bgofs[b * 2 + 1] != c->bgofs[b * 2 + 1]) { c->uniform = 0; lc_diff = 0x1000000u | (uint32_t)b << 16 | (uint32_t)row << 8; return; }
+            if (s->bgofs[b * 2 + 1] != c->bgofs[b * 2 + 1]) {
+                if (!lc_fixed_screen && !lc_split_ring) { c->uniform = 0; lc_diff = 0x1000000u | (uint32_t)b << 16 | (uint32_t)row << 8; return; }
+                if (lc_split_ring) c->split = 1; else { c->fixed = 1; lc_fixed_why = 4; }
+            }
         fill_rows(c, c->last_row, row);
         c->last_row = row;
+        c->cur_kind = mode == 7 ? 2 : 1;
+        if (rows_kept()) fixed_row(&c->cur_fixed, s);
         for (int b = 0; b < 4; b++) {
             if (s->bgofs[b * 2] != c->cur_h[b]) c->varmask |= (uint8_t)(1u << b);
             c->cur_h[b] = s->bgofs[b * 2];
@@ -166,6 +272,8 @@ static void cap_fn(void *ctx, int row, const PpuRegs *s)
     c->oam_p = s->oam;
     for (int b = 0; b < 4; b++) c->cur_h[b] = s->bgofs[b * 2];
     c->last_row = 0;
+    c->cur_kind = (s->r[0x00] & 0x80) ? 0 : mode == 7 ? 2 : 1;
+    if (rows_kept()) fixed_row(&c->cur_fixed, s);
     if (s->r[0x00] & 0x80) c->blank++;
     win_of(s, &c->cur_wl, &c->cur_win);
     if (c->cur_wl) c->wany = 1;
@@ -175,7 +283,9 @@ static void cap_fn(void *ctx, int row, const PpuRegs *s)
 /* After the replay: the rest of the rows. */
 static void cap_done(State *c)
 {
-    if (c->varmask || c->wany) fill_rows(c, c->last_row, PPU_H);
+    fill_rows(c, c->last_row, c->brow);
+    c->cur_kind = 0;
+    fill_rows(c, c->brow, PPU_H);
 }
 
 /* ---- layers: where a cell's map word and tile live ---------------------- */
@@ -593,35 +703,194 @@ static int ring_varies(const State *cs)
     return ring >= 0 && ((cs->varmask >> ring) & 1);
 }
 
-uint32_t lc_why;                        /* why the last frame was not covered: bit 0 no frame, 1 per-line changes, 2 windows,
-                                         * 3 mosaic, 4 forced blank, 5 mode, 6 16x16 tiles, 7 OAM segments,
-                                         * 8 the ring layer's horizontal scroll varies by row */
-
-static uint32_t why_of(const State *st, const PpuInput *in)
+/* Split frames (lc_split_ring): one configuration anchors the ring. The anchor is the most common visible row configuration
+ * (registers, vertical scrolls, and the horizontal scroll of the layer the ring follows); the State then holds it, so the ring
+ * logic below sees an ordinary frame, and the rows that differ are marked odd. Idempotent (the State may be reused). */
+static const uint8_t anchor_regs[] = {0,1,5,6,7,8,9,10,11,12,0x1A,0x23,0x24,0x25,0x26,0x27,0x28,0x29,0x2A,0x2B,0x2C,0x2D,0x2E,0x2F,0x30,0x31,0x33};
+static int ring_of(uint8_t tm) { return tm & 1 ? 0 : tm & 2 ? 1 : tm & 4 ? 2 : -1; }
+static int row_eq(const FixedRow *a, const FixedRow *b, int ring)
 {
-    int mode = st->r[0x05] & 7;
-    return (st->vis < 1) | (!st->uniform) << 1 | (st->rows_mos != 0) << 3 | (st->blank != 0) << 4 |
-           (mode > 1) << 5 | ((st->r[0x05] & 0xF0) != 0) << 6 | ((in->noamseg && in->oamseg[0].line) || in->noamseg > 1) << 7 |
-           (ring_varies(st)) << 8;
+    for (unsigned i = 0; i < sizeof anchor_regs; i++)
+        if (a->r[anchor_regs[i]] != b->r[anchor_regs[i]]) return 0;
+    for (int l = 0; l < 4; l++)
+        if (a->bgofs[l * 2 + 1] != b->bgofs[l * 2 + 1]) return 0;
+    if (ring >= 0 && a->bgofs[ring * 2] != b->bgofs[ring * 2]) return 0;
+    return 1;
+}
+static void adopt_anchor(State *c)
+{
+    if (!c->split || c->fixed) return;
+    int best = -1, bestn = 0;
+    for (int y = 0; y < PPU_H; y++) {
+        if (c->rowkind[y] != 1) continue;
+        int ring = ring_of(c->fixedrows[y].r[0x2C]), n = 0;
+        for (int z = 0; z < PPU_H; z++)
+            if (c->rowkind[z] == 1 && row_eq(&c->fixedrows[y], &c->fixedrows[z], ring)) n++;
+        if (n > bestn) { bestn = n; best = y; }
+    }
+    if (best < 0) return;
+    const FixedRow *an = &c->fixedrows[best];
+    int ring = ring_of(an->r[0x2C]);
+    for (unsigned i = 0; i < sizeof anchor_regs; i++) c->r[anchor_regs[i]] = an->r[anchor_regs[i]];
+    copy_bytes(c->bgofs, an->bgofs, sizeof c->bgofs);
+    c->varmask = 0;
+    int first = -1;
+    for (int y = 0; y < PPU_H; y++) {
+        c->odd[y] = c->rowkind[y] == 1 && !row_eq(&c->fixedrows[y], an, ring);
+        if (c->rowkind[y] != 1 || c->odd[y]) continue;
+        if (first < 0) first = y;
+        for (int b = 0; b < 4; b++)
+            if (c->rowh[b][y] != c->rowh[b][first]) c->varmask |= (uint8_t)(1u << b);
+    }
 }
 
-/* 1 when lc_plan would cover the frame (the registers' replay only; no state is touched): the runtime boots the DSP into
- * the compositor's program only for such frames. */
+uint32_t lc_why;                        /* why the last frame was not covered: bit 0 no frame, 1 per-line changes, 2 (windows: covered now),
+                                         * 3 mosaic, 4 forced blank, 5 mode, 6 16x16 tiles, 7 OAM segments, 8 the ring layer's
+                                         * scroll differs between rows, 9 colour math, 10 mid-frame CGRAM (lc_refuse_math) */
+
+/* OAM segments (the OAM an IRQ left, from its line on) the picture shows: one at line 0, and none later than the blank row
+ * (a segment at line L acts from row L - 1; nothing is visible from the blank row on). */
+static int segs_ok(const State *st, const PpuInput *in)
+{
+    for (int k = 0; k < in->noamseg; k++) {
+        int line = in->oamseg[k].line;
+        if (!(k == 0 && line == 0) && line - 1 < st->brow) return 0;
+    }
+    return 1;
+}
+
+/* Colour math is left out of the compositor's pictures (the DSP draws indices with the palette of the frame start): a
+ * frame the old paths would draw with it shows without. lc_refuse_math (LC_REFUSE_MATH=1 at build time, SMWX_LC_MATH=1)
+ * sends such frames there: CGADSUB names a layer and CGWSEL does not say "never". */
+#ifndef LC_REFUSE_MATH
+#define LC_REFUSE_MATH 0
+#endif
+int lc_refuse_math = LC_REFUSE_MATH;
+
+/* The mode at the frame's start, forced blank or not (F030CT's rule): a scene that holds forced blank in a mode the
+ * compositor cannot draw is refused, so the compositor lets go and the exact renderer's cheap blank path takes it.
+ * Covering it as an empty blank kept the compositor in a blank hold through CT's long scene changes, and the game
+ * starved behind it (the merged renderer, 2026-11-12). */
+static int mode_bad(int mode)
+{
+    return !(mode == 0 || mode == 1 || (mode == 7 && lc_fixed_screen));
+}
+
+static uint32_t why_bits(const State *st, const PpuInput *in)
+{
+    return st->cgram_bad << 10 | st->math_bad << 9 | (st->vis < 1) | (!st->uniform) << 1 | (st->rows_mos != 0) << 3 | (st->blank != 0) << 4 |
+           st->gfx_bad | (!segs_ok(st, in)) << 7 | (!st->fixed && ring_varies(st)) << 8 | mode_bad(st->r[0x05] & 7) << 5;
+}
+
+/* With exact colour required, inspect HDMA/IRQ colour writes as well as the
+ * frame-start registers. Suppressing them here hid mid-frame effects. */
+static void capture(const PpuInput *in, State *st)
+{
+    int nocg = ppu_replay_nocg, walk = ppu_walk_all;
+    ppu_replay_nocg = !lc_refuse_math;
+    if (lc_refuse_math) ppu_walk_all = 1;
+    ppu_replay_changes(in, cap_fn, st);
+    ppu_replay_nocg = nocg;
+    ppu_walk_all = walk;
+    cap_done(st);
+    adopt_anchor(st);
+}
+
+/* Whether lc_plan would cover this frame (no state of the planner is touched): the runtime asks before it boots the DSP
+ * into the compositor's program, which drops the page cache of the others. */
 int lc_covers(const PpuInput *in)
 {
-    static State ps;
-    if (in->nlog > 256 || in->noamseg > PPU_OAMSEG_MAX) return 0;
-    clear4(&ps, (sizeof ps + 3) & ~3u);
-    ps.uniform = 1;
-    ps.wb = 2;                          /* its own window rows: the live ones belong to the plans */
-    ppu_replay_nocg = 1;
-    ppu_replay_changes(in, cap_fn, &ps);
-    ppu_replay_nocg = 0;
-    cap_done(&ps);
-    uint32_t saved = lc_why;
-    int ok = why_of(&ps, in) == 0;
-    lc_why = saved;
-    return ok;
+    static State cs;
+    clear4(&cs, st_bytes());
+    cs.uniform = 1;
+    cs.brow = PPU_H;
+    cs.nofill = 1;                      /* the window and scroll rows are the planner's: this call only looks at the registers */
+    capture(in, &cs);
+    return why_bits(&cs, in) == 0;
+}
+
+static void fixed_bg_dirty(const PpuInput *in, const State *st)
+{
+    int plane_dirty = 0;
+    for (int u = 0; u < 1024; u++) plane_dirty |= vdirty[u];
+    for (int y = 0; y < PPU_H; y++) {
+        if (!st->rowkind[y] || dw[y] == 0xFFFF) continue;
+        if (st->rowkind[y] == 2) { if (plane_dirty) dw[y] = 0xFFFF; continue; }
+        const FixedRow *r = &st->fixedrows[y];
+        int mode = r->r[5] & 7;
+        int layers = r->r[0x2C] | (st->color ? r->r[0x2D] : 0);
+        for (int b = 0; b < (mode ? 3 : 4); b++) {
+            if (!(layers >> b & 1)) continue;
+            int bpp = bpp_of(mode, b), sc = r->r[7 + b];
+            int h = r->bgofs[b * 2] & 1023;
+            int py = (y + 1 + r->bgofs[b * 2 + 1]) & ((sc & 2) ? 511 : 255);
+            uint32_t chrbase = (uint32_t)((r->r[0x0B + (b >> 1)] >> ((b & 1) * 4)) & 15) << 12;
+            for (int x = -(h & 7); x < PPU_W; x += 8) {
+                int tx = ((x + h) >> 3) & ((sc & 1) ? 63 : 31), ty = py >> 3;
+                uint32_t a = (((uint32_t)(sc & 0xFC) << 8) + (uint32_t)(ty & 31) * 32 + (uint32_t)(tx & 31) +
+                    (tx >= 32 ? 0x400u : 0) + (ty >= 32 ? (sc & 1 ? 0x800u : 0x400u) : 0)) & 0x7FFF;
+                int dirty = vdirty[a >> 4];
+                uint16_t tile = (uint16_t)(in->vram[a * 2] | in->vram[a * 2 + 1] << 8);
+                int cy = tile & 0x8000 ? 7 - (py & 7) : py & 7;
+                uint32_t ca = chrbase + (uint32_t)(tile & 1023) * (uint32_t)(bpp * 4) + (uint32_t)cy;
+                for (int pair = 0; pair < bpp / 2; pair++) dirty |= vdirty[((ca + (uint32_t)pair * 8) & 0x7FFF) >> 4];
+                if (dirty) {
+                    int lo = x < 0 ? 0 : x >> 4, hi = (x + 7) >> 4;
+                    if (hi > 15) hi = 15;
+                    for (int j = lo; j <= hi; j++) dw[y] |= 1u << j;
+                }
+            }
+        }
+    }
+}
+
+static void fixed_plan(const PpuInput *in, const State *st, LcPlan *plan, const uint8_t *vpages)
+{
+    int cold = !pv.valid || !pv.st.fixed, vrchanged = 0;
+    clear4(vdirty, sizeof vdirty);
+    for (int pg = 0; pg < 128; pg++) {
+        if (!cold && vpages && !vpages[pg]) continue;
+        for (int u = pg * 16; u < pg * 16 + 16; u++) {
+            vdirty[u] = (uint8_t)(cold || differs(pv.vram + u * 32, in->vram + u * 32, 32));
+            vrchanged |= vdirty[u];
+        }
+        copy_bytes(pv.vram + pg * 512, in->vram + pg * 512, 512);
+    }
+    cur_wy = cur_x0 = 0;
+    cur_jmax = 16;
+    for (int y = 0; y < PPU_H; y++) {
+        dw[y] = cold || st->rowkind[y] != pv.st.rowkind[y] ||
+                differs((const uint8_t *)&st->fixedrows[y], (const uint8_t *)&pv.st.fixedrows[y], sizeof(FixedRow)) ? 0xFFFF : 0;
+    }
+    if (!cold) {
+        if (vrchanged) fixed_bg_dirty(in, st);
+        Spr cur[128], old[128];
+        int nc = parse_oam(st->oam, st->r[1], cur), no = parse_oam(pv.st.oam, pv.st.r[1], old);
+        for (int i = 0; i < nc; i++) if (oam_entry_changed(st, &pv.st, cur[i].idx) ||
+            (vrchanged && sprite_tile_dirty(&cur[i], st->r[1], st->oam[cur[i].idx * 4 + 3]))) footprint(&cur[i], 0, 0);
+        for (int i = 0; i < no; i++) if (oam_entry_changed(st, &pv.st, old[i].idx)) footprint(&old[i], 0, 0);
+    }
+    plan->S = plan->dl = plan->wx = plan->wy = 0;
+    plan->cold = cold;
+    plan->ngroups = plan->ncopies = 0;
+    for (int y = 0; y < PPU_H; y++) {
+        uint32_t m = dw[y] & 0xFFFF, cp = cold ? 0 : pv.bits[y] & ~m;
+        plan->rowkind[y] = st->rowkind[y];
+        plan->maskA[y] = (uint16_t)m;
+        plan->maskB[y] = 0;
+        plan->cmask[y] = cp;
+        plan->ngroups += popcount17(m);
+        for (int j = 0; j < 16; j++) if (cp >> j & 1) plan->copies[plan->ncopies++] = (uint16_t)(y * NGR + j);
+    }
+    clear4(pv.bits, sizeof pv.bits);
+    for (int y = 0; y < PPU_H; y++) pv.bits[y] = dw[y] & 0xFFFF;
+    pv.nset = plan->ngroups;
+    pv.nblank = 0;
+    clear4(pv.blank, sizeof pv.blank);
+    pv.wx = pv.wy = 0;
+    copy_bytes(&pv.st, st, st_bytes());
+    pv.valid = 1;
+    for (int b = 0; b < 4; b++) nbc[b].valid = 0;
 }
 
 int lc_plan(const PpuInput *in, LcPlan *plan, const uint8_t *vpages)
@@ -631,33 +900,34 @@ int lc_plan(const PpuInput *in, LcPlan *plan, const uint8_t *vpages)
     /* A replay that read only ROM is the same for the same registers, scroll and IRQ log: the last one's State stands
      * (only the OAM is the frame's own). The key is what the replay reads besides tables and VRAM. */
     static struct {
-        int valid, nlog;
+        int valid, nlog, refuse_math;
         uint8_t io[0x100], hdma[0x80], en[4];
         uint16_t bgofs[8];
         uint16_t m7[6], m7ofs[2];
         PpuWrite log[256];
     } key;
-    int same = key.valid && key.nlog == in->nlog && in->nlog <= 256 &&
+    int same = key.valid && key.refuse_math == lc_refuse_math && key.nlog == in->nlog && in->nlog <= 256 &&
                reg_key_same(key.io, in->io + 0x100) && !differs(key.hdma, in->io + 0x2300, 0x80) &&
                !differs(key.en, in->io + 0x220C, 4) && !differs((const uint8_t *)key.bgofs, (const uint8_t *)in->bgofs, 16) &&
                !differs((const uint8_t *)key.m7, (const uint8_t *)in->m7, 12) &&
                !differs((const uint8_t *)key.m7ofs, (const uint8_t *)in->m7ofs, 4) &&
                !differs((const uint8_t *)key.log, (const uint8_t *)in->log, (int)sizeof(PpuWrite) * in->nlog);
-    if (same && !st.wany && in->noamseg <= 1 && (in->noamseg == 0 || in->oamseg[0].line == 0)) {
-        const uint8_t *oam = in->noamseg ? in->oamseg[0].oam : in->oam;
+    if (same && !st.wany) {
+        /* only the OAM is the frame's own: the one the first row is composed with (an IRQ's segments act later) */
+        const uint8_t *oam = in->noamseg && in->oamseg[0].line == 0 ? in->oamseg[0].oam : in->oam;
         copy_bytes(st.oam, oam, sizeof st.oam);
         st.oam_p = oam;
     } else {
-        clear4(&st, (sizeof st + 3) & ~3u);
+        clear4(&st, st_bytes());
         st.uniform = 1;
+        st.brow = PPU_H;
         st.wb = pv.valid ? (uint8_t)(pv.st.wb ^ 1) : 0;
-        ppu_replay_nocg = 1;
-        ppu_replay_changes(in, cap_fn, &st);
-        ppu_replay_nocg = 0;
-        cap_done(&st);
+        lc_fixed_why = 0;
+        capture(in, &st);
         key.valid = 0;
-        if (!ppu_replay_ram && in->nlog <= 256 && in->noamseg <= 1 && (in->noamseg == 0 || in->oamseg[0].line == 0)) {
+        if (!ppu_replay_ram && in->nlog <= 256) {
             key.valid = 1;
+            key.refuse_math = lc_refuse_math;
             key.nlog = in->nlog;
             copy_bytes(key.io, in->io + 0x100, 0x100);
             copy_bytes(key.hdma, in->io + 0x2300, 0x80);
@@ -670,15 +940,24 @@ int lc_plan(const PpuInput *in, LcPlan *plan, const uint8_t *vpages)
     }
     TK(0);
     int mode = st.r[0x05] & 7;
-    lc_why = why_of(&st, in);
+    lc_why = why_bits(&st, in);
     if (lc_why == 0x10) return 1;        /* forced blank and nothing else: the NMI's own blank, not a picture; nothing changes */
     if (lc_why) {
         pv.valid = 0;
         for (int b = 0; b < 4; b++) nbc[b].valid = 0;
         return -1;
     }
+    plan->fixed = st.fixed;
+    plan->color = st.color;
+    if (st.fixed) {
+        /* A ring anchored to one layer cannot retain rows with another mode,
+         * layer selection or vertical origin. Render in screen coordinates;
+         * tiled and Mode 7 passes have disjoint row masks, one presentation. */
+        fixed_plan(in, &st, plan, vpages);
+        return 0;
+    }
     int ring = layer_vis(&st, 0) ? 0 : layer_vis(&st, 1) ? 1 : layer_vis(&st, 2) ? 2 : -1;
-    int full = !pv.valid, dx = 0, dy = 0;
+    int full = !pv.valid || pv.st.fixed, dx = 0, dy = 0;
     int wx = pv.wx, wy = pv.wy;
     if (ring >= 0 && !full) {
         int cx = st.bgofs[ring * 2] & 1023, cy = st.bgofs[ring * 2 + 1] & 1023;
@@ -773,15 +1052,55 @@ int lc_plan(const PpuInput *in, LcPlan *plan, const uint8_t *vpages)
             if (oam_entry_changed(&st, &pv.st, old[i].idx) || dx || dy) footprint(&old[i], pv.wx, pv.wy);
         if (st.wany || pv.st.wany) win_dirty(&st, dx, wx, wy);
     }
+    if (st.split && !full) {
+        /* rows with a configuration of their own (the HUD, a colour band): the ring does not describe them, so they are composed
+         * whenever anything that could change them did: the ring's scroll (the Videl moves them too), VRAM, OAM, their own registers */
+        int any = dx || dy || any_v || differs(st.oam, pv.st.oam, sizeof st.oam) || !pv.st.split;
+        for (int y = 0; y < PPU_H; y++) {
+            if (!st.odd[y]) continue;
+            if (any || !pv.st.odd[y] || differs((const uint8_t *)&st.fixedrows[y], (const uint8_t *)&pv.st.fixedrows[y], sizeof(FixedRow))) {
+                dw[y] = (1u << cur_jmax) - 1;
+                quiet = 0;
+            }
+        }
+    }
     TK(3);
+    /* Forced blank from row brow on (an IRQ's, CT's): those rows show index 0, whatever the world holds there. A ring
+     * group that showed blank last time holds no world content and has to be composed when it comes into a visible row;
+     * a group that comes into a blank row is composed blank unless it showed blank already. */
+    int S = lin(wy, cur_x0), brow = st.brow, bchg = 0;
+    uint32_t allj = (1u << cur_jmax) - 1;
+    if (!full && (brow < PPU_H || pv.nblank)) {
+        for (int y = 0; y < PPU_H; y++) {
+            int i = (S + y * NGR) & (N - 1), w = i >> 5, off = i & 31;
+            uint32_t pb = pv.blank[w] >> off;
+            if (off > 15) pb |= pv.blank[(w + 1) & (N / 32 - 1)] << (32 - off);
+            pb &= allj;
+            uint32_t d = dw[y], nd = y >= brow ? allj & ~pb : d | pb;
+            bchg |= nd != d;
+            dw[y] = nd;
+        }
+    }
+    /* what this picture shows blank, for the next */
+    static uint32_t nblk[N / 32];
+    if (brow < PPU_H || pv.nblank) {
+        clear4(nblk, sizeof nblk);
+        for (int y = brow; y < PPU_H; y++) {
+            int i = (S + y * NGR) & (N - 1), w = i >> 5, off = i & 31;
+            nblk[w] |= allj << off;
+            if (off > 15) nblk[(w + 1) & (N / 32 - 1)] |= allj >> (32 - off);
+        }
+        copy_bytes(pv.blank, nblk, sizeof nblk);
+    }
+    pv.nblank = brow < PPU_H;
     /* the plan: masks of the groups to compose, the groups the other page missed */
     plan->dl = wx & 15;
     plan->wx = wx;
     plan->wy = wy;
-    plan->S = lin(wy, cur_x0);
+    plan->S = S;
     plan->cold = full;
     plan->ngroups = plan->ncopies = 0;
-    if (quiet && pv.nset == 0) {
+    if (quiet && pv.nset == 0 && !bchg) {
         /* nothing composed last frame either: nothing to draw, nothing for the other page to copy */
         clear4(plan->maskA, sizeof plan->maskA);
         clear4(plan->maskB, sizeof plan->maskB);
@@ -823,7 +1142,7 @@ int lc_plan(const PpuInput *in, LcPlan *plan, const uint8_t *vpages)
 planned:
     pv.wx = wx;
     pv.wy = wy;
-    copy_bytes(&pv.st, &st, sizeof st);
+    copy_bytes(&pv.st, &st, st_bytes());
     pv.valid = 1;
     TK(4);
     return 0;

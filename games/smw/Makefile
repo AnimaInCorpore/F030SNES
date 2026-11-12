@@ -59,7 +59,7 @@ $(SMWX)/sources.txt: $(SMWX_PY) $(wildcard $(SMW_SOURCE)/*.asm) $(ROM_PREREQUISI
 smwx-source: $(SMWX)/sources.txt
 
 # The video adapter's C code, cross-compiled freestanding for the 68030.
-CROSS_CFLAGS := -DLC_PROF $(LC_EXTRA) -DLC_BLIT_MIN=$(SMWX_LC_BLIT_MIN) -DSMKX_LC_SYNC=$(SMWX_LC_SYNC) -m68030 -O2 -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns \
+CROSS_CFLAGS := -DLC_PROF -DSMKX_LC=1 -DLC_FIXED=0 $(LC_EXTRA) -DLC_BLIT_MIN=$(SMWX_LC_BLIT_MIN) -DSMKX_LC_SYNC=$(SMWX_LC_SYNC) -m68030 -O2 -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns \
   -fomit-frame-pointer -nostdlib -Wall -Wextra -Isrc
 SMWX_C_OBJ := $(SMWX)/snes_ppu.o $(SMWX)/ppu_fast.o $(SMWX)/smkx_video.o $(SMWX)/smkx_m7.o \
   $(SMWX)/m7_plan.o $(SMWX)/smkx_ppu.o $(SMWX)/ppu_dsp_plan.o $(SMWX)/lc_plan.o $(SMWX)/smkx_lc.o
@@ -106,8 +106,8 @@ $(SMWX)/info.i: $(SMWX)/sources.txt ../../tools/port_info.py ../../tools/games.p
 	python3 ../../tools/port_info.py smw $@ --rom $(SMWX)/smw.sfc --wait $(INFO_WAIT)
 
 $(SMWX)/SMWX.TOS: $(SMWX)/sources.txt falcon/smkx_rt.s falcon/smkx_rt.i falcon/smkx_info.s $(SMWX)/info.i \
-  falcon/smkx_video.s falcon/smkx_lcput.s falcon/smkx_m7dsp.s $(SMWX_C_OBJ) $(SMWX)/flags.stamp \
-  $(SMWX)/m7c2p.bin $(SMWX)/m7c2p_boot.bin $(SMWX)/ppu.bin $(SMWX)/ppu7.bin $(SMWX)/ppuw.bin $(SMWX)/ppulc.bin $(SMWX)/ppulcw.bin $(SMWX)/input.s
+  falcon/smkx_video.s falcon/smkx_lcput.s falcon/ssi_play.s falcon/smkx_m7dsp.s $(SMWX_C_OBJ) $(SMWX)/flags.stamp \
+  $(SMWX)/m7c2p.bin $(SMWX)/m7c2p_boot.bin $(SMWX)/ppu.bin $(SMWX)/ppu7.bin $(SMWX)/ppuw.bin $(SMWX)/ppulc.bin $(SMWX)/ppulcw.bin $(SMWX)/ppulc7.bin $(SMWX)/input.s
 	$(VASM) -Felf -m68030 -quiet -nowarn=62 -Ifalcon -I$(SMWX) -DSMKX_FRAMES=$(SMWX_FRAMES) \
 	  -DSMKX_RENDER=$(SMWX_RENDER) -DSMKX_SNAP_EVERY=$(SMWX_SNAP_EVERY) -DSMKX_SNAP_FROM=$(SMWX_SNAP_FROM) \
 	  -DSMKX_M7_DSP=$(SMWX_M7_DSP) -DSMKX_PROFILE_FROM=$(SMWX_PROFILE_FROM) -DSMKX_SLOW=$(SMWX_SLOW) -DSMKX_SYNC=$(SMWX_SYNC) -DSMKX_SUMS=$(SMWX_SUMS) -DSMKX_TRACE_FROM=$(SMWX_TRACE_FROM) -o $(SMWX)/rt.o falcon/smkx_rt.s
@@ -249,7 +249,7 @@ check-dsp-model: build/dsp_snap lc-snaps
 
 # The DSP program in its three builds (same source): tile frames, Mode 7 frames, tile frames with
 # windows and the sub screen. Booted by falcon/smkx_dspboot.s (no XBIOS Dsp_ExecBoot).
-$(SMWX)/ppu.bin: falcon/dsp/ppu.asm tools/smkx/dsp_asm.py
+$(SMWX)/ppu.bin: falcon/dsp/ppu.asm falcon/dsp/retained.inc tools/smkx/dsp_asm.py
 	mkdir -p $(SMWX)
 	python3 -m tools.smkx.dsp_asm --boot --define M7K=0 --define WIN=0 --define LCB=0 $< $@
 
@@ -271,6 +271,11 @@ $(SMWX)/ppulcw.bin: falcon/dsp/ppu.asm tools/smkx/dsp_asm.py
 	mkdir -p $(SMWX)
 	python3 -m tools.smkx.dsp_asm --boot --define M7K=0 --define WIN=1 --define LCB=1 $< $@
 
+# ... and with the Mode 7 kernel (F030SCIV's; used with the compositor's fixed screen plan, LC_FIXED=1)
+$(SMWX)/ppulc7.bin: falcon/dsp/ppu.asm tools/smkx/dsp_asm.py
+	mkdir -p $(SMWX)
+	python3 -m tools.smkx.dsp_asm --boot --define M7K=1 --define WIN=0 --define LCB=1 $< $@
+
 # PPUTEST: real SMW frames (a chosen set of snapshots in CT's layout), then random ones (flips, 16x16
 # tiles, mode 0, windows, the sub screen), each composed by the DSP in Hatari and compared with the
 # reference. PPUTEST_FRAMES: title, a masking window, levels with math, the longest scroll window.
@@ -290,7 +295,7 @@ $(SMWX)/t_pputest.o: src/pputest.c src/ppu_dsp.h src/snes_ppu.h src/smkx_prof.h
 	mkdir -p $(SMWX)
 	$(CROSS_CC) $(CROSS_CFLAGS) -c -o $@ $<
 
-$(SMWX)/PPUTEST.TOS: falcon/pputest.s falcon/smkx_dspboot.s $(SMWX)/ppu.bin $(SMWX)/ppu7.bin $(SMWX)/ppuw.bin \
+$(SMWX)/PPUTEST.TOS: falcon/pputest.s falcon/ssi_play.s falcon/smkx_dspboot.s $(SMWX)/ppu.bin $(SMWX)/ppu7.bin $(SMWX)/ppuw.bin \
   $(SMWX)/ppu_tests.bin $(SMWX)/t_pputest.o
 	$(VASM) -Felf -m68030 -quiet -nowarn=62 -I$(SMWX) -Ifalcon -o $(SMWX)/pputest.o falcon/pputest.s
 	$(VLINK) -b ataritos -tos-flags 1 -o $@ $(SMWX)/pputest.o $(SMWX)/t_pputest.o
@@ -325,7 +330,7 @@ $(SMWX)/t_lcdtest.o: src/lcdtest.c src/ppu_dsp.h src/smkx_prof.h
 	mkdir -p $(SMWX)
 	$(CROSS_CC) $(CROSS_CFLAGS) -c -o $@ $<
 
-$(SMWX)/LCDTEST.TOS: falcon/lcdtest.s falcon/smkx_dspboot.s $(SMWX)/ppulc.bin $(SMWX)/ppulcw.bin $(SMWX)/lcd_tests.bin $(SMWX)/t_lcdtest.o
+$(SMWX)/LCDTEST.TOS: falcon/lcdtest.s falcon/smkx_dspboot.s $(SMWX)/ppulc.bin $(SMWX)/ppulcw.bin $(SMWX)/ppulc7.bin $(SMWX)/lcd_tests.bin $(SMWX)/t_lcdtest.o
 	$(VASM) -Felf -m68030 -quiet -nowarn=62 -I$(SMWX) -Ifalcon -o $(SMWX)/lcdtest.o falcon/lcdtest.s
 	$(VLINK) -b ataritos -tos-flags 1 -o $@ $(SMWX)/lcdtest.o $(SMWX)/t_lcdtest.o
 

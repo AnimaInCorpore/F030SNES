@@ -43,3 +43,7 @@ packs 32 pixels at a time into planes (`ppu_c2p8`). `tools/ppu_snap.c`
 checks every snapshot byte for byte against the reference renderer with an
 identity map. Not yet: per-line CGRAM changes (HDMA), Mode 7 rows on the
 DSP (they fall back to the reference), windows and colour math.
+
+## Merged DSP renderer (2026-11-12)
+
+Took games/sciv's renderer and compositor (CT's 93 page slots, raw page DMA, CT's compositor fixes, LC7 with the fixed plan off); its window-edge rule is in the reference. Over 6000 frames (Hatari v2.6.1-devel (Oct 20 2026), emulated): 407 → 415 pictures, the game 5275 → 5267 NMIs (its frames read at most 65 pages). Details: analysis/porting-notes.md, 2026-11-12.

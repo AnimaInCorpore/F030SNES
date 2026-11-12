@@ -96,17 +96,26 @@ static void pack_frame(const DspPlan *plan, const uint8_t *vram, const uint16_t 
  * (DSP_KERNEL_LC), the 224 row masks, and the list the DSP must send: for each row with a mask, each set
  * group in order: its eight plane words. Mask patterns by frame: all groups, about 15% at random, rows 40-79, about 2% at random. */
 static uint32_t lc_seed = 0x1234567;
+static const uint8_t *lc_kinds;
 static uint32_t lc_rnd(void) { lc_seed = lc_seed * 1103515245u + 12345u; return lc_seed >> 16; }
 
 static void pack_lc(const DspPlan *plan, const uint8_t *vram, const uint16_t *planes, int pat)
 {
-    be(packlc, plan->kernel == DSP_KERNEL_WIN ? DSP_KERNEL_LCW : DSP_KERNEL_LC, 4);
+    be(packlc, plan->kernel == DSP_KERNEL_M7 ? DSP_KERNEL_LC7 : plan->kernel == DSP_KERNEL_WIN ? DSP_KERNEL_LCW : DSP_KERNEL_LC, 4);
     be(packlc, (uint32_t)plan->n, 4);
     for (int i = 0; i < plan->n; i++) be(packlc, plan->w[i], 4);
-    be(packlc, (uint32_t)plan->nneed, 4);
-    for (int pg = 0; pg < DSP_VPAGES; pg++) {
-        if (!plan->need[pg]) continue;
+    int m7 = plan->kernel == DSP_KERNEL_M7;
+    be(packlc, (uint32_t)(m7 ? 64 + plan->nsprneed : plan->nneed), 4);
+    if (m7) for (int pg = 0; pg < 64; pg++) {
         be(packlc, (uint32_t)pg, 2);
+        for (int i = 0; i < 256; i++) {
+            int a = (pg * 256 + i) * 2;
+            be(packlc, (uint32_t)(vram[a] | vram[a + 1] << 8), 2);
+        }
+    }
+    for (int pg = 0; pg < DSP_VPAGES; pg++) {
+        if (!(m7 ? plan->sprneed[pg] : plan->need[pg])) continue;
+        be(packlc, (uint32_t)pg | (m7 ? 0x8000u : 0), 2);
         for (int i = 0; i < 256; i++) {
             int a = (pg * 256 + i) * 2;
             be(packlc, (uint32_t)(vram[a] | vram[a + 1] << 8), 2);
@@ -135,7 +144,10 @@ static void pack_lc(const DspPlan *plan, const uint8_t *vram, const uint16_t *pl
                 for (int g = g0; g < g0 + w; g++) mask[y] |= (uint16_t)(1u << g);
         }
     }
-    for (int y = 0; y < PPU_H; y++) be(packlc, mask[y], 2);
+    for (int y = 0; y < PPU_H; y++) {
+        if (lc_kinds && (lc_kinds[y] == 2 ? 2 : 1) != plan->lc_kind) mask[y] = 0;
+        be(packlc, mask[y], 2);
+    }
     static uint16_t list[PPU_H * 16 * 9 + 16];
     int n = 0;
     for (int y = 0; y < PPU_H; y++)
@@ -146,6 +158,54 @@ static void pack_lc(const DspPlan *plan, const uint8_t *vram, const uint16_t *pl
     be(packlc, (uint32_t)n, 4);
     for (int i = 0; i < n; i++) be(packlc, list[i], 2);
     packed_lc++;
+}
+
+/* Each selected row must match the independent reference before packing;
+ * sparse masks also exercise LC7's advancement over skipped M7 entries. */
+static int pack_split(const PpuInput *in, const uint8_t *kinds)
+{
+    static DspPlan pass;
+    static uint16_t model[PPU_H * 128], ref[PPU_H * 128];
+    static uint8_t pixels[PPU_H * PPU_W];
+    lc_kinds = kinds;
+    for (int kind = 1; kind <= 2; kind++) {
+        int present = 0;
+        for (int y = 0; y < PPU_H; y++) present |= (kinds[y] == 2 ? 2 : 1) == kind;
+        if (!present) continue;
+        memset(&pass, 0, sizeof pass);
+        pass.lc_kind = kind;
+        if (dsp_plan(in, &pass)) { lc_kinds = NULL; return 1; }
+        if ((kind == 2 ? pass.nsprneed > DSP_M7_SPRITE_PAGES : pass.nneed > (pass.kernel == DSP_KERNEL_WIN ? DSP_LCW_SLOTS : DSP_LC_SLOTS)) ||
+            pass.n - 1 > (kind == 2 ? DSP_M7_STREAM_MAX : DSP_LC_STREAM_MAX)) { lc_kinds = NULL; return 1; }
+        PpuInput ri = *in;
+        ri.subreloc = pass.subreloc;
+        ppu_render(&ri, pixels);
+        ppu_planar8(pixels, ref);
+        uint8_t pages[DSP_VPAGES] = {0};
+        if (dsp_model_frame(pass.w, pass.n, pass.kernel, in->vram, model, pages) < 0) { lc_kinds = NULL; return 1; }
+        for (int y = 0; y < PPU_H; y++) if ((kinds[y] == 2 ? 2 : 1) == kind)
+            for (int i = 0; i < 128; i++) if (model[y * 128 + i] != ref[y * 128 + i]) {
+                fprintf(stderr, "LC pass %d differs at row %d word %d\n", kind, y, i);
+                lc_kinds = NULL;
+                return 1;
+            }
+        for (int pat = 0; pat < 8; pat++) pack_lc(&pass, in->vram, model, pat);
+    }
+    lc_kinds = NULL;
+    return 0;
+}
+
+/* As the compositor's runtime shifts a frame (src/smkx_lc.c shifted()): every sprite's x plus dx (9 bits); the BG scrolls and the window
+ * edges are shifted by the replay (ppu_replay_dx). */
+static void shift_oam(uint8_t *oam, int dx)
+{
+    for (int i = 0; i < 128; i++) {
+        int hi = (oam[512 + (i >> 2)] >> ((i & 3) * 2)) & 3;
+        int x = oam[i * 4] | ((hi & 1) << 8);
+        x = (x + dx) & 0x1FF;
+        oam[i * 4] = (uint8_t)x;
+        oam[512 + (i >> 2)] = (uint8_t)((oam[512 + (i >> 2)] & ~(1 << ((i & 3) * 2))) | ((x >> 8) << ((i & 3) * 2)));
+    }
 }
 
 static int check(const char *path, const uint8_t *rom, const char *ppmdir)
@@ -195,34 +255,15 @@ static int check(const char *path, const uint8_t *rom, const char *ppmdir)
     PpuInput in = {vram, cgram, oam, io, bgofs, m7, m7ofs, ppu_abus_lorom, &bus,
                    log, (int)(nlog > 256 ? 256 : nlog), ident, hist, NULL, oamseg, (int)noamseg, ppu_aptr_lorom, NULL};
 
-    /* DSP_SHIFT=dx: the frame as the list compositor's DSP renders it (shifted right by dx, CGADSUB cleared, no colour math or
-     * CGRAM in the replay), against the reference with the same shift */
-    if (getenv("DSP_SHIFT")) {
-        int dx = atoi(getenv("DSP_SHIFT"));
-        static uint8_t oam2[PPU_OAM_BYTES];
-        static PpuOamSeg seg2[PPU_OAMSEG_MAX];
-        memcpy(oam2, oam, sizeof oam2);
-        memcpy(seg2, oamseg, sizeof seg2);
-        for (int k = -1; k < (int)noamseg; k++) {
-            uint8_t *o = k < 0 ? oam2 : seg2[k].oam;
-            for (int i = 0; i < 128; i++) {
-                int hi = (o[512 + (i >> 2)] >> ((i & 3) * 2)) & 3;
-                int x = (o[i * 4] | ((hi & 1) << 8));
-                x = (x + dx) & 0x1FF;
-                o[i * 4] = (uint8_t)x;
-                o[512 + (i >> 2)] = (uint8_t)((o[512 + (i >> 2)] & ~(1 << ((i & 3) * 2))) | ((x >> 8) << ((i & 3) * 2)));
-            }
-        }
-        in.oam = oam2;
-        in.oamseg = seg2;
-        ((uint8_t *)io)[0x131] = 0;
-        ppu_replay_dx = dx;
-        ppu_replay_nocg = 1;
-    }
     static uint8_t chunky[PPU_W * PPU_H];
     static uint16_t ref[PPU_W * PPU_H / 2], dsp[PPU_W * PPU_H / 2];
     static DspPlan plan;
     if (dsp_plan(&in, &plan)) {
+        if (packlc && plan.fail == 6) {
+            int bad = pack_split(&in, plan.rowkind);
+            free(snap);
+            return bad;
+        }
         printf("%s: stream does not fit\n", path);
         free(snap);
         return 1;
@@ -268,17 +309,65 @@ static int check(const char *path, const uint8_t *rom, const char *ppmdir)
     }
     if (pack) pack_frame(&plan, vram, dsp);
     if (packlc) {
+        if (getenv("LCD_COLOR") || plan.mathrows || plan.subrows || plan.kernel == DSP_KERNEL_M7) {
+            int bad = pack_split(&in, plan.rowkind);
+            free(snap);
+            return bad;
+        }
         /* the list compositor leaves colour math out: CGADSUB cleared, then the tile program takes the frame (the window build,
          * LCW, when rows have windows) */
         ((uint8_t *)io)[0x131] = 0;
         static DspPlan plan2;
         static uint16_t dsp2[PPU_W * PPU_H / 2];
         uint8_t pages2[DSP_VPAGES] = {0};
-        if (!dsp_plan(&in, &plan2) &&
-            ((plan2.kernel == DSP_KERNEL_TILE && plan2.nneed <= DSP_LC_SLOTS) || (plan2.kernel == DSP_KERNEL_WIN && plan2.nneed <= DSP_LCW_SLOTS)) &&
-            dsp_model_frame(plan2.w, plan2.n, plan2.kernel, vram, dsp2, pages2) >= 0) {
+        ppu_replay_nocg = 1;                /* as the runtime plans it (smkx_lc.c): HDMA writes to CGADSUB and the colour registers are left out */
+        int pr = dsp_plan(&in, &plan2);
+        ppu_replay_nocg = 0;
+        int lcw = plan2.kernel == DSP_KERNEL_WIN;
+        if (getenv("LCD_VERBOSE"))
+            printf("    -packlc: plan %s, kernel %d (0 tile, 1 Mode 7, 2 window), pages %d of %d, stream %d of %d, window rows %d, sub screen rows %d\n",
+                   pr ? "failed" : "ok", plan2.kernel, plan2.nneed, lcw ? DSP_LCW_SLOTS : DSP_LC_SLOTS, plan2.n - 1, DSP_LC_STREAM_MAX,
+                   plan2.winrows, plan2.subrows);
+        if (!pr &&
+            ((plan2.kernel == DSP_KERNEL_TILE && plan2.nneed <= DSP_LC_SLOTS) || (lcw && plan2.nneed <= DSP_LCW_SLOTS)) &&
+            plan2.n - 1 <= DSP_LC_STREAM_MAX && dsp_model_frame(plan2.w, plan2.n, plan2.kernel, vram, dsp2, pages2) >= 0) {
             if (getenv("LC_DEBUG")) fprintf(stderr, "packlc %s kernel %d\n", name, plan2.kernel);
-            for (int pat = 0; pat < 8; pat++) pack_lc(&plan2, vram, dsp2, pat);
+            for (int pat = 0; pat < 8; pat++) {
+                uint32_t pm = getenv("LCD_PATS") ? (uint32_t)strtoul(getenv("LCD_PATS"), 0, 0) : 0xFF;   /* mask of the patterns to pack */
+                if (pm >> pat & 1) pack_lc(&plan2, vram, dsp2, pat);
+                else if (pat == 1 || pat == 3) for (int i = 0; i < PPU_H * 16; i++) lc_rnd();   /* the same masks as with all of them */
+            }
+        }
+        /* the frame as the runtime renders it for a window at fine scroll dl (shifted right by dl pixels; the 17th group's
+         * render by dl - 256): a few shifts, a few mask patterns each (LCD_SHIFTS: shifts as a comma list, "0" for none) */
+        const char *sh = getenv("LCD_SHIFTS") ? getenv("LCD_SHIFTS") : "5,-245";
+        for (const char *q = sh; *q;) {
+            int dxv = atoi(q);
+            while (*q && *q != ',') q++;
+            if (*q == ',') q++;
+            if (!dxv) continue;
+            static uint8_t soam[PPU_OAM_BYTES];
+            static PpuOamSeg sseg[PPU_OAMSEG_MAX];
+            memcpy(soam, oam, sizeof soam);
+            shift_oam(soam, dxv);
+            for (int i = 0; i < (int)noamseg; i++) { sseg[i] = oamseg[i]; shift_oam(sseg[i].oam, dxv); }
+            PpuInput sin = in;
+            sin.oam = soam;
+            sin.oamseg = sseg;
+            static DspPlan plan3;
+            static uint16_t dsp3[PPU_W * PPU_H / 2];
+            uint8_t pages3[DSP_VPAGES] = {0};
+            ppu_replay_nocg = 1;
+            ppu_replay_dx = dxv;
+            int pr3 = dsp_plan(&sin, &plan3);
+            ppu_replay_dx = 0;
+            ppu_replay_nocg = 0;
+            int lcw3 = plan3.kernel == DSP_KERNEL_WIN;
+            if (!pr3 && ((plan3.kernel == DSP_KERNEL_TILE && plan3.nneed <= DSP_LC_SLOTS) || (lcw3 && plan3.nneed <= DSP_LCW_SLOTS)) &&
+                plan3.n - 1 <= DSP_LC_STREAM_MAX && dsp_model_frame(plan3.w, plan3.n, plan3.kernel, vram, dsp3, pages3) >= 0) {
+                static const int shift_pats[] = {0, 1, 6};
+                for (unsigned k = 0; k < sizeof shift_pats / sizeof shift_pats[0]; k++) pack_lc(&plan3, vram, dsp3, shift_pats[k]);
+            }
         }
     }
     free(snap);
