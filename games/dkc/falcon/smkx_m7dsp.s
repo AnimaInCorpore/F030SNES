@@ -201,6 +201,11 @@ ppulcw_image:				; ... with the window build (LCB, WIN)
 ppulcw_image_end:
 	even
 ppulcw_image_bytes:	dc.l	ppulcw_image_end-ppulcw_image
+ppulc7_image:				; ... with the Mode 7 kernel (LCB, M7K; F030SCIV)
+	incbin	"ppulc7.bin"
+ppulc7_image_end:
+	even
+ppulc7_image_bytes:	dc.l	ppulc7_image_end-ppulc7_image
 ppuw_image:				; and for frames with windows (WIN)
 	incbin	"ppuw.bin"
 ppuw_image_end:

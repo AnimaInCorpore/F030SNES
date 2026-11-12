@@ -15,7 +15,7 @@
 #include "m7_plan.h"
 #include "smkx_prof.h"
 
-extern uint8_t rt_vram[];
+extern uint8_t rt_vram_r[];               /* the renderer's VRAM (falcon/smkx_rt.s: rt_vram here) */
 extern uint8_t rt_m7_dirty[M7_PAGES];      /* per 256-word VRAM page */
 extern void rt_m7_record(void *start, uint32_t bytes);
 extern int rt_m7_record_done(void);         /* also clears the data cache */
@@ -79,7 +79,7 @@ static void upload(const uint8_t *map)
         put(5);
         put((uint32_t)p * 256);
         put(256);
-        const uint8_t *v = rt_vram + p * 512;
+        const uint8_t *v = rt_vram_r + p * 512;
         for (int i = 0; i < 256; i++, v += 2)
             put(((uint32_t)v[0] << 14) | v[1]);     /* (tile * 64) << 8 | texel */
     }

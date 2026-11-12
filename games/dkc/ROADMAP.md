@@ -69,3 +69,7 @@ Next, in order:
    DSP.
 5. **Sound**: the SPC700 driver and BRR samples (as in the other ports,
    later).
+
+## Merged DSP renderer (2026-11-12)
+
+Took games/sciv's renderer and compositor (CT's 93 page slots, raw page DMA, CT's compositor fixes, LC7 with the fixed plan off) and kept its own `smkx_video.c` (idle-time rendering) and runtime (`rt_vram_r` is `rt_vram`). Over 6000 frames (Hatari v2.6.1-devel (Oct 20 2026), emulated): about 144 → 210 pictures (compositor 36 → 170, cold starts 70 → 5), the game 4991 → 4958 NMIs. Details: analysis/porting-notes.md, 2026-11-12.

@@ -9,6 +9,7 @@
 	xdef	m7t_print,m7t_hex,m7t_record,m7t_record_done,lcd_tests
 	xdef	pt_boot
 DSP_KERNEL_LCW	equ	6
+DSP_KERNEL_LC7	equ	7
 
 	section	text,code
 start:
@@ -45,6 +46,8 @@ start:
 ; void pt_boot(int kernel): the list compositor's group composer (ppulc.bin), booted (supervisor).
 pt_boot:
 	move.l	4(sp),d0		; DSP_KERNEL_LC (4 in ppu_dsp.h's enum order) or DSP_KERNEL_LCW
+	cmpi.l	#DSP_KERNEL_LC7,d0
+	beq.s	.m7
 	cmpi.l	#DSP_KERNEL_LCW,d0
 	beq.s	.w
 	move.l	#KERNEL_END-kernel,-(sp)
@@ -52,6 +55,9 @@ pt_boot:
 	bra.s	.go
 .w:	move.l	#KERNELW_END-kernelw,-(sp)
 	pea	kernelw
+	bra.s	.go
+.m7:	move.l	#KERNEL7_END-kernel7,-(sp)
+	pea	kernel7
 .go:	bsr	rt_dsp_boot
 	addq.l	#8,sp
 	rts
@@ -189,13 +195,12 @@ kernelw:
 	incbin	"ppulcw.bin"
 KERNELW_END:
 	even
+kernel7:
+	incbin	"ppulc7.bin"
+KERNEL7_END:
+	even
 lcd_tests:
 	incbin	"lcd_tests.bin"
-	even
-
-	even
-ppu_tests:
-	incbin	"ppu_tests.bin"
 	even
 
 	section	bss,bss

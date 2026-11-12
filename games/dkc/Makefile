@@ -71,7 +71,7 @@ $(DKCX)/sources.txt: $(DKCX_PY) $(wildcard $(GAME_SOURCE)/*.asm) $(ROM_PREREQUIS
 dkcx-source: $(DKCX)/sources.txt
 
 # The video adapter's C code, cross-compiled freestanding for the 68030.
-CROSS_CFLAGS := -DLC_PROF -DLC_ON=$(DKCX_LC) -DLC_BLIT_MIN=$(DKCX_LC_BLIT_MIN) -m68030 -O2 -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns \
+CROSS_CFLAGS := -DLC_PROF -DLC_ON=$(DKCX_LC) -DSMKX_LC=$(DKCX_LC) -DLC_FIXED=0 -DLC_BLIT_MIN=$(DKCX_LC_BLIT_MIN) -m68030 -O2 -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns \
   -fomit-frame-pointer -nostdlib -Wall -Wextra -Isrc
 # 256 colours in eight planes: the DSP renderer (from F030CT: ppu.asm,
 # smkx_ppu.c, ppu_dsp_plan.c) composes, ppu_fast.c (from F030SMW) where the
@@ -108,7 +108,7 @@ $(DKCX)/m7c2p_boot.bin: falcon/dsp/m7c2p.asm tools/smkx/dsp_asm.py
 
 # The DSP program in its builds (same source): tile frames, Mode 7 frames, tile frames with windows and the
 # sub screen, and the list compositor's group composer. Booted by falcon/smkx_dspboot.s.
-$(DKCX)/ppu.bin: falcon/dsp/ppu.asm tools/smkx/dsp_asm.py
+$(DKCX)/ppu.bin: falcon/dsp/ppu.asm falcon/dsp/retained.inc tools/smkx/dsp_asm.py
 	mkdir -p $(DKCX)
 	python3 -m tools.smkx.dsp_asm --boot --define M7K=0 --define WIN=0 --define LCB=0 $< $@
 
@@ -129,6 +129,11 @@ $(DKCX)/ppulcw.bin: falcon/dsp/ppu.asm tools/smkx/dsp_asm.py
 	mkdir -p $(DKCX)
 	python3 -m tools.smkx.dsp_asm --boot --define M7K=0 --define WIN=1 --define LCB=1 $< $@
 
+# ... and with the Mode 7 kernel (F030SCIV's; used with the compositor's fixed screen plan, LC_FIXED=1)
+$(DKCX)/ppulc7.bin: falcon/dsp/ppu.asm tools/smkx/dsp_asm.py
+	mkdir -p $(DKCX)
+	python3 -m tools.smkx.dsp_asm --boot --define M7K=1 --define WIN=0 --define LCB=1 $< $@
+
 $(DKCX)/input.s: tools/smkx/input_script.py FORCE | $(DKCX)/sources.txt
 	python3 -m tools.smkx.input_script "$(DKCX_INPUT)" $@
 
@@ -144,8 +149,8 @@ $(DKCX)/info.i: $(DKCX)/sources.txt ../../tools/port_info.py ../../tools/games.p
 	python3 ../../tools/port_info.py dkc $@ --rom $(DKCX)/dkc.sfc --wait $(INFO_WAIT)
 
 $(DKCX)/DKCX.TOS: $(DKCX)/sources.txt falcon/smkx_rt.s falcon/smkx_rt.i falcon/smkx_info.s $(DKCX)/info.i \
-  falcon/smkx_video.s falcon/smkx_lcput.s falcon/smkx_m7dsp.s falcon/smkx_dspboot.s $(DKCX_C_OBJ) $(DKCX)/flags.stamp \
-  $(DKCX)/m7c2p.bin $(DKCX)/m7c2p_boot.bin $(DKCX)/ppu.bin $(DKCX)/ppu7.bin $(DKCX)/ppuw.bin $(DKCX)/ppulc.bin $(DKCX)/ppulcw.bin $(DKCX)/input.s
+  falcon/smkx_video.s falcon/smkx_lcput.s falcon/ssi_play.s falcon/smkx_m7dsp.s falcon/smkx_dspboot.s $(DKCX_C_OBJ) $(DKCX)/flags.stamp \
+  $(DKCX)/m7c2p.bin $(DKCX)/m7c2p_boot.bin $(DKCX)/ppu.bin $(DKCX)/ppu7.bin $(DKCX)/ppuw.bin $(DKCX)/ppulc.bin $(DKCX)/ppulcw.bin $(DKCX)/ppulc7.bin $(DKCX)/input.s
 	$(VASM) -Felf -m68030 -quiet -nowarn=62 -Ifalcon -I$(DKCX) -DSMKX_FRAMES=$(DKCX_FRAMES) \
 	  -DSMKX_RENDER=$(DKCX_RENDER) -DSMKX_SNAP_EVERY=$(DKCX_SNAP_EVERY) -DSMKX_SNAP_FROM=$(DKCX_SNAP_FROM) \
 	  -DSMKX_M7_DSP=$(DKCX_M7_DSP) -DSMKX_PROFILE_FROM=$(DKCX_PROFILE_FROM) -DSMKX_DIAG=$(DKCX_DIAG) -DSMKX_DUMP_AT=$(DKCX_DUMP_AT) \
@@ -218,7 +223,7 @@ $(DKCX)/t_pputest.o: src/pputest.c src/ppu_dsp.h src/snes_ppu.h src/smkx_prof.h
 	mkdir -p $(DKCX)
 	$(CROSS_CC) $(CROSS_CFLAGS) -c -o $@ $<
 
-$(DKCX)/PPUTEST.TOS: falcon/pputest.s falcon/smkx_dspboot.s $(DKCX)/ppu.bin $(DKCX)/ppu7.bin $(DKCX)/ppuw.bin $(DKCX)/ppu_tests.bin \
+$(DKCX)/PPUTEST.TOS: falcon/pputest.s falcon/ssi_play.s falcon/smkx_dspboot.s $(DKCX)/ppu.bin $(DKCX)/ppu7.bin $(DKCX)/ppuw.bin $(DKCX)/ppu_tests.bin \
   $(DKCX)/t_pputest.o
 	$(VASM) -Felf -m68030 -quiet -nowarn=62 -I$(DKCX) -Ifalcon -o $(DKCX)/pputest.o falcon/pputest.s
 	$(VLINK) -b ataritos -tos-flags 1 -o $@ $(DKCX)/pputest.o $(DKCX)/t_pputest.o
@@ -285,7 +290,7 @@ $(DKCX)/t_lcdtest.o: src/lcdtest.c src/ppu_dsp.h src/smkx_prof.h
 	mkdir -p $(DKCX)
 	$(CROSS_CC) $(CROSS_CFLAGS) -c -o $@ $<
 
-$(DKCX)/LCDTEST.TOS: falcon/lcdtest.s falcon/smkx_dspboot.s $(DKCX)/ppulc.bin $(DKCX)/ppulcw.bin $(DKCX)/lcd_tests.bin $(DKCX)/t_lcdtest.o
+$(DKCX)/LCDTEST.TOS: falcon/lcdtest.s falcon/smkx_dspboot.s $(DKCX)/ppulc.bin $(DKCX)/ppulcw.bin $(DKCX)/ppulc7.bin $(DKCX)/lcd_tests.bin $(DKCX)/t_lcdtest.o
 	$(VASM) -Felf -m68030 -quiet -nowarn=62 -I$(DKCX) -Ifalcon -o $(DKCX)/lcdtest.o falcon/lcdtest.s
 	$(VLINK) -b ataritos -tos-flags 1 -o $@ $(DKCX)/lcdtest.o $(DKCX)/t_lcdtest.o
 

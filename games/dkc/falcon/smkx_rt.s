@@ -23,6 +23,8 @@
 	xdef	smkx_vid_set_window,smkx_lc_cpu,smkx_lc_blit,smkx_lc_blit_busy,smkx_lc_dcache_clear
 	xdef	rt_dsp_boot,m7_image,m7_image_bytes,ppu_image,ppu_image_bytes,rt_m7_route
 	xdef	ppu7_image,ppu7_image_bytes,ppuw_image,ppuw_image_bytes,ppulc_image,ppulc_image_bytes,ppulcw_image,ppulcw_image_bytes
+	xdef	ppulc7_image,ppulc7_image_bytes
+	xdef	rt_vram_r		; the renderers' VRAM: the game's own here (no render copy in this port)
 	xdef	rt_clut,rt_clut_ready,rt_vram_dirty
 	xdef	rt_vram,rt_cgram,rt_oam,rt_sram,rt_io_start,rt_irqlog,rt_nirqlog
 	xdef	rt_cgram_start,rt_noamseg,rt_oamseg
@@ -3008,6 +3010,7 @@ rt_lotab:	ds.l	256
 rt_hitab:	ds.l	256
 rt_io:		ds.b	$6000		; shadows of $2000-$7FFF
 rt_vram:	ds.b	$10000
+rt_vram_r	equ	rt_vram
 rt_cgram:	ds.b	512
 rt_oam:		ds.b	544
 rt_cgram_start:	ds.b	512
