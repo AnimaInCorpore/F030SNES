@@ -51,6 +51,10 @@ Select, Esc = quit. `make smasx SMASX_INPUT="3600:1000,3610:0000"` adds
 scripted input: from frame 3600 the pad word `$1000` (Start), from 3610
 nothing (`tools/smkx/input_script.py`).
 
+The DSP renderer and the list compositor are the copy the SNES ports share (games/sciv is the reference;
+analysis/porting-notes.md, 2026-11-12). `-DLC_FIXED=1` in `CROSS_CFLAGS` gives the compositor games/sciv's fixed screen plan (Mode 7 rows, colour math
+and HDMA layout splits); 0 by default.
+
 ## Build
 
 ```sh

@@ -22,6 +22,7 @@
 	xdef	rt_vram_r		; the renderers' VRAM: the game's own here (no render copy in this port)
 	xdef	rt_dsp_boot,m7_image,m7_image_bytes,ppu_image,ppu_image_bytes,ppu7_image,ppu7_image_bytes
 	xdef	ppuw_image,ppuw_image_bytes,ppulc_image,ppulc_image_bytes,ppulcw_image,ppulcw_image_bytes
+	xdef	ppulc7_image,ppulc7_image_bytes
 	xdef	rt_clut,rt_clut_ready,rt_vram_dirty
 	xdef	rt_vram,rt_cgram,rt_oam,rt_sram,rt_io_start,rt_irqlog,rt_nirqlog
 	xdef	rt_cgram_start,rt_noamseg,rt_oamseg
@@ -724,16 +725,16 @@ rt_status:
 	bsr	rt_print_hex8
 	lea	msg_ppu2,a0		; DSP planner: fallbacks, last frame it refused (pages << 16 | words), its kind
 	bsr	rt_print
-	lea	smkx_ppu_stat,a1
+	lea	smkx_ppu_stat,a1	; src/smkx_ppu.h: PPU_ST_FALLBACKS, PPU_ST_BAD_SIZE, PPU_ST_BAD_KIND
 	move.l	8(a1),d7
 	bsr	rt_print_hex8
 	lea	msg_slash,a0
 	bsr	rt_print
-	move.l	28(a1),d7
+	move.l	24(a1),d7
 	bsr	rt_print_hex8
 	lea	msg_slash,a0
 	bsr	rt_print
-	move.l	32(a1),d7
+	move.l	28(a1),d7
 	bsr	rt_print_hex8
 	lea	msg_slash,a0		; planning, upload and send ticks (1/38400 s)
 	bsr	rt_print

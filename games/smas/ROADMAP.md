@@ -49,3 +49,7 @@ Next, in order:
 5. **Picture and speed**: the 256-colour composer (F030SMW), measured per
    game; SMB3 and SMB2 use many sub-palettes.
 6. **Sound**: F030CT's SPC700 interpreter runs the game's own driver.
+
+## Merged DSP renderer (2026-11-12)
+
+Took games/sciv's renderer and compositor (CT's 93 page slots, raw page DMA, CT's compositor fixes with the private WRAM copy, LC7 with the fixed plan off). No translation yet: PPUTEST (117 reference frames) and LCDTEST (272) show no differing word. Details: analysis/porting-notes.md, 2026-11-12.
