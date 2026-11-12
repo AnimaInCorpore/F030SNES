@@ -74,12 +74,18 @@ int lcdtest_main(void)
         p += n * 4;
         uint32_t npages = rd32(&p);
         uint32_t t0 = prof_now();
+        int sprslot = 0;
         for (uint32_t k = 0; k < npages; k++) {
             uint16_t pg = rd16(&p);
+            int raw = pg & 0x8000;
+            pg &= 0x7FFF;
             put(0x20);
             put(pg);
-            put(dsp_lc_slot_p((int)k));
-            for (int i = 0; i < 256; i++) put(rd16(&p));
+            put(kernel == DSP_KERNEL_LC7 ? raw ? DSP_M7_SPRITE_P + (uint32_t)sprslot++ * 256 : DSP_M7_PLANE_P + (uint32_t)pg * 256 : dsp_lc_slot_p((int)k));
+            for (int i = 0; i < 256; i++) {
+                uint32_t w = rd16(&p);
+                put(kernel == DSP_KERNEL_LC7 && !raw ? (w & 255) << 14 | w >> 8 : w);
+            }
         }
         uint32_t t1 = prof_now();
         uint16_t masks[PPU_H];
@@ -129,7 +135,11 @@ int lcdtest_main(void)
             e = expect + first * 2;
             say(" want $", rd16(&e));
         }
-        if (spin == 50000000) m7t_print(" TIMEOUT");
+        if (spin == 50000000) {                     /* the DSP sent fewer words than the list should hold: it is stuck (F030DKC's limit) */
+            m7t_print(" TIMEOUT\n");
+            bad_total++;
+            break;
+        }
         m7t_print("\n");
         say("LCDTEST timing (emulated, 1/38400 s): upload $", t1 - t0);
         say(" send $", t2 - t1);

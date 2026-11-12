@@ -32,3 +32,7 @@ Next, in order:
    nodes), F030SMK's page tables and dispatch cache.
 5. **Sound**: F030CT's SPC700 interpreter runs the game's own driver (the
    same Nintendo driver family); audio output later.
+
+## Merged DSP renderer (2026-11-12)
+
+Took games/sciv's renderer and compositor (CT's 93 page slots, raw page DMA, CT's compositor fixes) with `SMKX_LC_INIDISP=1` (`smkx_inidisp()`) and `SMKX_LC_WRAM_SNAP=0`: the 128 KiB WRAM copy per plan cost a third of the compositor's pictures in the intro. Up to the intro's end (Hatari v2.6.1-devel (Oct 20 2026), emulated): 63 → 64 pictures, 209 NMIs both; page upload time +50% with raw page DMA, without fewer pictures. Details: analysis/porting-notes.md, 2026-11-12.

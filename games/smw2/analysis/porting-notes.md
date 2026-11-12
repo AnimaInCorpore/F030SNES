@@ -4948,3 +4948,75 @@ Found getting Axelay's attract demo past its object dispatch (details:
   there. Text base = WRAM host address − `smkx_wram`'s offset in the map.
 
 Status here: stack jumps are this copy's (axelay took them over). This copy's `frame_size` follows tail-call links but adds no push depth: a procedure reached by a tail jump with bytes pushed gets the jumper's frame. Take over axelay's `frame_size`/`tail_frames` and `analyze.tail_entries` if such a jump exists ("dynamic jump with N bytes pushed" in the report).
+
+## From the SNES ports, 2026-11-12: one merged DSP renderer and list compositor
+
+The DSP renderer and the list compositor had drifted into four copies (SCIV/Axelay, CT/FF6, DKC/SMAS/SMW/SMW2,
+SMK's own). They are now one copy in the ports of the CT line: **games/sciv is the reference**, the others take its
+files with only their names (`SCIVX_` → the port's prefix, the analysis file) and their A-bus (`ppu_abus_hirom`,
+`_lorom`, `_yi`) changed. Each port keeps its own `smkx_video.c`, runtime and defaults.
+
+Shared files (as games/sciv has them): `falcon/dsp/ppu.asm`, `falcon/dsp/retained.inc`, `falcon/ssi_play.s`,
+`falcon/pputest.s`, `falcon/lcdtest.s`, `src/ppu_dsp.h`, `src/ppu_dsp_plan.c`, `src/lc_plan.c`, `src/lc_plan.h`,
+`src/smkx_lc.c`, `src/smkx_ppu.c`, `src/smkx_ppu.h`, `src/pputest.c`, `src/lcdtest.c`, `tools/smkx/dsp_asm.py`,
+`tools/lc/lcput_test.c`; in ports with snapshots in CT's layout also `tools/dsp_snap.c`, `tools/lc/lc_why.c`,
+`tools/lc/lcd_model.c`; in CT, FF6, SCIV and Axelay also `falcon/smkx_m7dsp.s`, `src/smkx_video.c`, `src/smkx_tc.c`.
+`src/snes_ppu.c` stays per port (its bus) but has F030SMW's window-edge rule everywhere.
+
+What every port of the CT line has now:
+- **CT's list-compositor masks at X:$0500** (93 page slots for the LC build, 89 with windows; the DKC line had 77/73).
+- **SCIV's raw page DMA** (`DSP_CMD_RAWPAGE`/`RAWPLANE`, `SMKX_PPU_SSI=1`): the whole-frame path plays each VRAM page
+  from `rt_vram_r` by DMA into the SSI, the DSP swaps or packs it. The DKC line has no render copy: `rt_vram_r` is
+  `rt_vram` there (DKC took the alias now).
+- **SCIV's LC7 kernel and fixed screen plan**, behind **`<PREFIX>_LC_FIXED`** (`-DLC_FIXED`): 1 in SCIV and Axelay (as
+  before), 0 elsewhere (frames with Mode 7 rows, half-subscreen colour math or HDMA layout splits are refused, as in
+  CT). The LCW `RMASK` save (`LCSAVE`) that CT lacked.
+- **CT's compositor fixes**: IRQ forced blank (`brow`), the `put_block` mirror, OAM segments in `shifted()`/`snapshot()`,
+  the private WRAM copy per plan (now also in SMAS; switchable, below), the job log (`*_LC_DIAG`) and the checked
+  build (`LC_CHECK`).
+- **F030SMW's window-edge rule**: a window edge on the row's edge stays there when the picture is shifted
+  (`ppu_replay_dx` in `snes_ppu.c`; the planner's window spans go on beyond the row, `lc_plan.c` `win_of`).
+
+Found while merging (all in the reference copy now):
+- **A blank hold that starved the game** (CT): SCIV's planner checks the mode only on visible rows, so a scene held in
+  forced blank with BGMODE 7 (CT's long scene changes) was covered as an empty blank frame: the compositor stayed in
+  its blank hold and the game got 44 NMIs in 3000 frames instead of 1317. `mode_bad()` in `lc_plan.c`: the frame-start
+  mode must be one the compositor draws, blank or not (0, 1; 7 only with `LC_FIXED`).
+- **The planner's state grew from ~3.5 to ~23 KiB** with the fixed plan's per-row configurations (cleared, filled per
+  row and copied every plan): CT's planning time per frame doubled with the fixed plan off. Those rows are at the
+  end of `State` now and `st_bytes()` leaves them out unless `LC_FIXED` or `LC_SPLIT_RING` is on: CT's planner is
+  10% cheaper per frame than before the merge.
+- **The 128 KiB WRAM copy per plan cost F030SMW2 a third of its compositor pictures** (YI's intro jobs are short,
+  and its HDMA tables may be in the SuperFX's RAM, which the copy does not cover): `SMKX_LC_WRAM_SNAP=0` in SMW2's
+  Makefile; 1 (the copy) everywhere else.
+- `smkx_lc.c` takes the brightness a picture shows with from `lc_inidisp()`: INIDISP at the frame start, or with
+  `SMKX_LC_INIDISP=1` the port's `smkx_inidisp()` (SMW2: frames that start blank and unblank in their IRQs).
+- `PPU_ST_T_WAIT` (SMW's DSP wait time) is the last counter of `smkx_ppu.h`; the DKC-line runtimes print
+  `PPU_ST_BAD_SIZE`/`BAD_KIND` from offsets 24/28 now (they were 28/32).
+- `scripts/lc_snaps.sh` (CT, FF6) copies the ROM next to the program: since the ROM is read at start it printed nothing.
+- Not changed, found on the way: Axelay's Makefile looks for `assets/Axelay (USA).zip`; SCIV's `test-ppu` defaults to
+  CT's frame names (`make test-ppu PPUTEST_FRAMES=` runs the random frames).
+
+Measured in the patched Hatari v2.6.1-devel (Oct 20 2026), emulated, frame-limited runs from the start, the old copy
+against the merged one (runs differ by about ±2% from the program layout alone: SCIV, whose renderer did not change
+with its compositor off, showed 429 against 437 pictures):
+
+| Port | Frames | Pictures before → after | Game NMIs before → after | Note |
+|---|---|---|---|---|
+| CT | 12000 | 686 → 673 | 9733 → 9777 | planning 1705 → 1528 ticks per plan; compositor coverage identical (179 snapshots) |
+| FF6 | 6000 | 1375 → 1481 | 1 → 1 | page upload time 298932 → 17969 ticks (raw page DMA) |
+| DKC | 6000 | ~144 → ~210 | 4991 → 4958 | compositor 36 → 170 pictures, cold starts 70 → 5 (93 page slots) |
+| SMW | 6000 | 407 → 415 | 5275 → 5267 | its frames read at most 65 pages |
+| SMW2 | to the intro's end | 63 → 64 | 209 → 209 | without the WRAM copy; upload time +50% (raw DMA), pictures equal |
+| SCIV, Axelay | 6000 | 437 → 429, 580 → 580 | 4521 → 4525, 5355 → 5363 | compositor off by default |
+| SMAS | — | — | — | no translation yet: PPUTEST 117 and LCDTEST 272 real frames, no differing word |
+
+Checks after the merge: `test-ppu` (no differing word in CT, FF6, DKC, SMAS, SCIV), `test-lcd` (DKC 94, SMAS 272,
+SCIV 52 frames), `check-lc-put`, `check-lcd-model` (CT, 81 consecutive field frames exact), and CT with
+`CTX_LC_CHECK=1` (every compositor picture against the CPU reference: none wrong).
+
+SMK keeps its own four-plane renderer (`src/ppu_dsp.c`, `falcon/dsp/ppu.asm` with the whole VRAM resident in the
+DSP); its tile world (`src/tile/`, `ppu_tile.asm`) is an older CT copy and was not changed.
+
+Status here: see the port's own entry in ROADMAP.md (2026-11-12). To take a later change of the reference: diff
+games/sciv's files above against this port's, with the names and the bus as here.

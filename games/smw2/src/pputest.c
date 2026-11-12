@@ -12,6 +12,8 @@ extern void m7t_print(const char *s);
 extern void m7t_hex(uint32_t v);
 extern int m7t_record(uint16_t *buf, uint32_t bytes);
 extern int m7t_record_done(void);
+extern void rt_ssi_play(const uint16_t *start, uint32_t bytes);
+extern int rt_ssi_play_done(void);
 extern const uint8_t ppu_tests[];
 extern void pt_boot(int kernel);        /* ppu.bin, ppu7.bin or ppuw.bin (DSP_KERNEL_*) */
 
@@ -52,6 +54,7 @@ static uint32_t slot_addr(int k)
 }
 
 static uint16_t captured[PPU_H * 128];
+static uint16_t raw_page[256];
 
 /* Boots the program and checks that it answers PING. */
 static int boot(int kernel)
@@ -77,11 +80,16 @@ int pputest_main(void)
     for (uint32_t f = 0; f < frames; f++) {
         int kernel = (int)rd32(&p);
         if (kernel != prog) {
+            uint32_t tb = prof_now();
             if (!boot(kernel)) {
                 say("PPUTEST: renderer did not answer PING, program $", (uint32_t)kernel);
                 m7t_print("\n");
                 return 1;
             }
+            say("PPUTEST boot (emulated, 1/38400 s) kernel $", (uint32_t)kernel);
+            say(" ticks $", prof_now() - tb);
+            say(" ms $", (prof_now() - tb) * 1000u / PROF_HZ);
+            m7t_print("\n");
             prog = kernel;
         }
         uint32_t n = rd32(&p);
@@ -93,19 +101,23 @@ int pputest_main(void)
         for (uint32_t k = 0; k < npages; k++) {
             uint16_t pg = rd16(&p), raw = pg & 0x8000;
             pg &= 0x7FFF;
-            put(0x20);
-            put(pg);
-            if (kernel == DSP_KERNEL_M7 && pg < 64 && !raw) {
-                /* the Mode 7 plane, packed: (tile * 64) << 8 | texel */
-                put(DSP_M7_PLANE_P + (uint32_t)pg * 256);
-                for (int i = 0; i < 256; i++) {
-                    uint16_t w = rd16(&p);
-                    put((uint32_t)(w & 0xFF) << 14 | (uint32_t)(w >> 8));
-                }
-                continue;
+            int plane = kernel == DSP_KERNEL_M7 && pg < 64 && !raw;
+            uint32_t addr = plane ? DSP_M7_PLANE_P + (uint32_t)pg * 256 :
+                kernel == DSP_KERNEL_M7 ? DSP_M7_SPRITE_P + (uint32_t)spr++ * 256 : slot_addr((int)k);
+            /* Pack file words are big endian; reproduce raw SNES bytes in
+             * the test buffer. Production DMA uses rt_vram_r directly. */
+            for (int i = 0; i < 256; i++) {
+                uint16_t word = rd16(&p);
+                raw_page[i] = (uint16_t)(word << 8 | word >> 8);
             }
-            put(kernel == DSP_KERNEL_M7 ? DSP_M7_SPRITE_P + (uint32_t)spr++ * 256 : slot_addr((int)k));
-            for (int i = 0; i < 256; i++) put(rd16(&p));
+            put(plane ? DSP_CMD_RAWPLANE : DSP_CMD_RAWPAGE);
+            put(pg);
+            put(addr);
+            if (get() != 1) return 1;
+            rt_ssi_play(raw_page, 512);
+            while (!rt_ssi_play_done()) {}
+            if (get() != 1) return 1;
+
         }
         uint32_t t1 = prof_now();
         const uint8_t *expect = p;

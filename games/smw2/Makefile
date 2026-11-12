@@ -65,7 +65,7 @@ $(YIX)/sources.txt: $(YIX_PY) $(wildcard $(GAME_SOURCE)/*.asm) $(ROM_PREREQUISIT
 yix-source: $(YIX)/sources.txt
 
 # The video adapter's C code, cross-compiled freestanding for the 68030.
-CROSS_CFLAGS := -DLC_PROF $(LC_EXTRA) -DLC_BLIT_MIN=$(YIX_LC_BLIT_MIN) -DSMKX_LC_SYNC=$(YIX_LC_SYNC) -DSMKX_LC=$(YIX_LC) \
+CROSS_CFLAGS := -DLC_PROF -DLC_FIXED=0 -DSMKX_LC_INIDISP=1 -DSMKX_LC_WRAM_SNAP=0 $(LC_EXTRA) -DLC_BLIT_MIN=$(YIX_LC_BLIT_MIN) -DSMKX_LC_SYNC=$(YIX_LC_SYNC) -DSMKX_LC=$(YIX_LC) \
   -m68030 -O2 -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns \
   -fomit-frame-pointer -nostdlib -Wall -Wextra -Isrc
 YIX_C_OBJ := $(YIX)/snes_ppu.o $(YIX)/ppu_fast.o $(YIX)/smkx_video.o $(YIX)/smkx_m7.o \
@@ -123,8 +123,8 @@ $(YIX)/info.i: $(YIX)/sources.txt ../../tools/port_info.py ../../tools/games.py 
 	python3 ../../tools/port_info.py smw2 $@ --rom $(YIX)/yi.sfc --wait $(INFO_WAIT)
 
 $(YIX)/YIX.TOS: $(YIX)/sources.txt falcon/smkx_rt.s falcon/smkx_rt.i falcon/smkx_info.s $(YIX)/info.i \
-  falcon/smkx_video.s falcon/smkx_lcput.s falcon/smkx_m7dsp.s $(YIX_C_OBJ) $(YIX)/flags.stamp \
-  $(YIX)/m7c2p.bin $(YIX)/m7c2p_boot.bin $(YIX)/ppu.bin $(YIX)/ppu7.bin $(YIX)/ppuw.bin $(YIX)/ppulc.bin $(YIX)/ppulcw.bin \
+  falcon/smkx_video.s falcon/smkx_lcput.s falcon/ssi_play.s falcon/smkx_m7dsp.s $(YIX_C_OBJ) $(YIX)/flags.stamp \
+  $(YIX)/m7c2p.bin $(YIX)/m7c2p_boot.bin $(YIX)/ppu.bin $(YIX)/ppu7.bin $(YIX)/ppuw.bin $(YIX)/ppulc.bin $(YIX)/ppulcw.bin $(YIX)/ppulc7.bin \
   $(YIX)/input.s
 	$(VASM) -Felf -m68030 -quiet -nowarn=62 -Ifalcon -I$(YIX) -DSMKX_FRAMES=$(YIX_FRAMES) \
 	  -DSMKX_RENDER=$(YIX_RENDER) -DSMKX_SNAP_EVERY=$(YIX_SNAP_EVERY) -DSMKX_SNAP_FROM=$(YIX_SNAP_FROM) \
@@ -225,7 +225,7 @@ check-dsp-model: build/dsp_snap
 
 # The DSP program in its builds (same source): tile frames, Mode 7 frames, tile frames with windows and
 # the sub screen, the list compositor's group composer. Booted by falcon/smkx_dspboot.s (no XBIOS Dsp_ExecBoot).
-$(YIX)/ppu.bin: falcon/dsp/ppu.asm tools/smkx/dsp_asm.py
+$(YIX)/ppu.bin: falcon/dsp/ppu.asm falcon/dsp/retained.inc tools/smkx/dsp_asm.py
 	mkdir -p $(YIX)
 	python3 -m tools.smkx.dsp_asm --boot --define M7K=0 --define WIN=0 --define LCB=0 $< $@
 
@@ -246,6 +246,11 @@ $(YIX)/ppulcw.bin: falcon/dsp/ppu.asm tools/smkx/dsp_asm.py
 	mkdir -p $(YIX)
 	python3 -m tools.smkx.dsp_asm --boot --define M7K=0 --define WIN=1 --define LCB=1 $< $@
 
+# ... and with the Mode 7 kernel (F030SCIV's; used with the compositor's fixed screen plan, LC_FIXED=1)
+$(YIX)/ppulc7.bin: falcon/dsp/ppu.asm tools/smkx/dsp_asm.py
+	mkdir -p $(YIX)
+	python3 -m tools.smkx.dsp_asm --boot --define M7K=1 --define WIN=0 --define LCB=1 $< $@
+
 # PPUTEST: real YI frames (the snapshots named in PPUTEST_FRAMES), then random ones (flips, 16x16 tiles,
 # mode 0, windows, the sub screen), each composed by the DSP in Hatari and compared with the reference.
 PPUTEST_RANDOM ?= 32
@@ -262,7 +267,7 @@ $(YIX)/t_pputest.o: src/pputest.c src/ppu_dsp.h src/snes_ppu.h src/smkx_prof.h
 	mkdir -p $(YIX)
 	$(CROSS_CC) $(CROSS_CFLAGS) -c -o $@ $<
 
-$(YIX)/PPUTEST.TOS: falcon/pputest.s falcon/smkx_dspboot.s $(YIX)/ppu.bin $(YIX)/ppu7.bin $(YIX)/ppuw.bin \
+$(YIX)/PPUTEST.TOS: falcon/pputest.s falcon/ssi_play.s falcon/smkx_dspboot.s $(YIX)/ppu.bin $(YIX)/ppu7.bin $(YIX)/ppuw.bin \
   $(YIX)/ppu_tests.bin $(YIX)/t_pputest.o
 	$(VASM) -Felf -m68030 -quiet -nowarn=62 -I$(YIX) -Ifalcon -o $(YIX)/pputest.o falcon/pputest.s
 	$(VLINK) -b ataritos -tos-flags 1 -o $@ $(YIX)/pputest.o $(YIX)/t_pputest.o
@@ -297,7 +302,7 @@ $(YIX)/t_lcdtest.o: src/lcdtest.c src/ppu_dsp.h src/smkx_prof.h
 	mkdir -p $(YIX)
 	$(CROSS_CC) $(CROSS_CFLAGS) -c -o $@ $<
 
-$(YIX)/LCDTEST.TOS: falcon/lcdtest.s falcon/smkx_dspboot.s $(YIX)/ppulc.bin $(YIX)/ppulcw.bin $(YIX)/lcd_tests.bin $(YIX)/t_lcdtest.o
+$(YIX)/LCDTEST.TOS: falcon/lcdtest.s falcon/smkx_dspboot.s $(YIX)/ppulc.bin $(YIX)/ppulcw.bin $(YIX)/ppulc7.bin $(YIX)/lcd_tests.bin $(YIX)/t_lcdtest.o
 	$(VASM) -Felf -m68030 -quiet -nowarn=62 -I$(YIX) -Ifalcon -o $(YIX)/lcdtest.o falcon/lcdtest.s
 	$(VLINK) -b ataritos -tos-flags 1 -o $@ $(YIX)/lcdtest.o $(YIX)/t_lcdtest.o
 
