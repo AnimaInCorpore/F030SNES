@@ -79,6 +79,7 @@ AXLX_LC_CHECK ?= 0
 AXLX_LC_CHECK_FROM ?= 0
 AXLX_LC_ALLPAGES ?= 0
 AXLX_LC_MATH ?= 1
+AXLX_LC_FIXED ?= 1                 # 1: Mode 7 rows, colour math and HDMA layout splits take the compositor's fixed screen plan (this port's); 0: the exact renderer draws them (F030CT)
 AXLX_LC_SPLIT ?= 0
 LC_ACTIVE := $(if $(filter 1,$(AXLX_TC)),0,$(AXLX_LC))
 # 1: no SPC700 once the game's driver would start; port writes are echoed
@@ -115,7 +116,7 @@ AXLX_C_OBJ := $(AXLX_LC_OBJ) $(AXLX)/snes_ppu.o $(AXLX)/smkx_video.o $(AXLX)/pal
 # VBL runs the translated NMI on the interrupted registers, so gcc must not
 # borrow a5 (WRAM) or a6 (the 65816 stack) there (F030SMK's finding).
 $(AXLX)/spc700.o $(AXLX)/smkx_apu.o: AXLX_FIXED := -ffixed-a5 -ffixed-a6 -DSMKX_APU_FRAME=$(AXLX_APU_FRAME) -DSMKX_APU_ECHO=$(AXLX_APU_ECHO)
-$(AXLX_LC_OBJ): AXLX_FIXED := -DLC_PROF -DLC_BLIT_MIN=$(AXLX_LC_BLIT_MIN) -DLC_REFUSE_MATH=$(AXLX_LC_MATH) -DLC_SPLIT_RING=$(AXLX_LC_SPLIT) -DSMKX_LC_SYNC=$(if $(filter 1,$(AXLX_LC_CHECK)),1,$(AXLX_LC_SYNC)) -DSMKX_LC_CHECK=$(AXLX_LC_CHECK) -DSMKX_SNAP_FROM=$(AXLX_LC_CHECK_FROM) -DSMKX_LC_ALLPAGES=$(AXLX_LC_ALLPAGES) -DSMKX_LC_DIAG=$(AXLX_LC_DIAG)
+$(AXLX_LC_OBJ): AXLX_FIXED := -DLC_PROF -DLC_FIXED=$(AXLX_LC_FIXED) -DLC_BLIT_MIN=$(AXLX_LC_BLIT_MIN) -DLC_REFUSE_MATH=$(AXLX_LC_MATH) -DLC_SPLIT_RING=$(AXLX_LC_SPLIT) -DSMKX_LC_SYNC=$(if $(filter 1,$(AXLX_LC_CHECK)),1,$(AXLX_LC_SYNC)) -DSMKX_LC_CHECK=$(AXLX_LC_CHECK) -DSMKX_SNAP_FROM=$(AXLX_LC_CHECK_FROM) -DSMKX_LC_ALLPAGES=$(AXLX_LC_ALLPAGES) -DSMKX_LC_DIAG=$(AXLX_LC_DIAG)
 
 $(AXLX)/%.o: src/%.c src/snes_ppu.h src/palette.h src/smkx_m7.h src/m7_plan.h src/smkx_prof.h src/spc700.h \
   src/smkx_ppu.h src/ppu_dsp.h src/ppu_tc.h src/ppu_rows.h src/lc_plan.h $(AXLX)/flags.stamp | $(AXLX)/sources.txt
@@ -125,7 +126,7 @@ $(AXLX)/%.o: src/%.c src/snes_ppu.h src/palette.h src/smkx_m7.h src/m7_plan.h sr
 AXLX_FLAGS := FRAMES=$(AXLX_FRAMES) RENDER_EVERY=$(AXLX_RENDER_EVERY) \
   SNAP_EVERY=$(AXLX_SNAP_EVERY) SNAP_FROM=$(AXLX_SNAP_FROM) M7_DSP=$(AXLX_M7_DSP) PROFILE=$(AXLX_PROFILE) \
   PROFILE_FROM=$(AXLX_PROFILE_FROM) PARTIAL_CHECK=$(AXLX_PARTIAL_CHECK) PARTIAL=$(AXLX_PARTIAL) APU_FRAME=$(AXLX_APU_FRAME) APU_ECHO=$(AXLX_APU_ECHO) DIAG=$(AXLX_DIAG) LZ=$(AXLX_LZ) LZ_CHECK=$(AXLX_LZ_CHECK) TC=$(AXLX_TC)
-AXLX_FLAGS += LC=$(LC_ACTIVE) LC_BLIT_MIN=$(AXLX_LC_BLIT_MIN) LC_MATH=$(AXLX_LC_MATH) LC_SPLIT=$(AXLX_LC_SPLIT) LC_SYNC=$(AXLX_LC_SYNC) LC_CHECK=$(AXLX_LC_CHECK) LC_CHECK_FROM=$(AXLX_LC_CHECK_FROM) LC_ALLPAGES=$(AXLX_LC_ALLPAGES) LC_DIAG=$(AXLX_LC_DIAG)
+AXLX_FLAGS += LC=$(LC_ACTIVE) LC_BLIT_MIN=$(AXLX_LC_BLIT_MIN) LC_MATH=$(AXLX_LC_MATH) LC_FIXED=$(AXLX_LC_FIXED) LC_SPLIT=$(AXLX_LC_SPLIT) LC_SYNC=$(AXLX_LC_SYNC) LC_CHECK=$(AXLX_LC_CHECK) LC_CHECK_FROM=$(AXLX_LC_CHECK_FROM) LC_ALLPAGES=$(AXLX_LC_ALLPAGES) LC_DIAG=$(AXLX_LC_DIAG)
 $(AXLX)/flags.stamp: FORCE | $(AXLX)/sources.txt
 	@test "$$(cat $@ 2>/dev/null)" = "$(AXLX_FLAGS)" || { echo "$(AXLX_FLAGS)" > $@; rm -f $(AXLX)/AXLX.TOS; }
 

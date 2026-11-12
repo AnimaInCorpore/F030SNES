@@ -1084,8 +1084,10 @@ static void replay(const PpuInput *in, PpuRowFn fn, void *ctx, int every)
                 for (int w = 0x26; w <= 0x28; w += 2) {
                     int l = s.r[w], r = s.r[w + 1];
                     if (l <= r) {
-                        l += ppu_replay_dx;
-                        r += ppu_replay_dx;
+                        /* an edge on the row's edge stays there: the picture's margin (pixels the screen does not show, which
+                         * the compositor keeps in its ring) is windowed like the pixel at the edge (F030SMW) */
+                        if (l != 0) l += ppu_replay_dx;
+                        if (r != 255) r += ppu_replay_dx;
                         if (l > 255 || r < 0) l = 1, r = 0;
                         else {
                             if (l < 0) l = 0;

@@ -15,7 +15,9 @@
  * spent planning, uploading and sending. */
 enum { PPU_ST_FRAMES, PPU_ST_UPLOADS, PPU_ST_FALLBACKS, PPU_ST_T_PLAN, PPU_ST_T_UPLOAD,
        PPU_ST_T_SEND, PPU_ST_BAD_SIZE, PPU_ST_BAD_KIND, PPU_ST_SSI, PPU_ST_MATHPAL, PPU_ST_SUB,
-       PPU_ST_BANDED, PPU_ST_SKIPPED, PPU_ST_PARTIAL, PPU_ST_ROWS, PPU_ST_CHK, PPU_ST_CHK_BAD, PPU_ST_CHANGED, PPU_ST_T_PRE, PPU_ST_PRE_LOST, PPU_ST_EARLY, PPU_ST_T_GAP, PPU_ST_T_GAPE, PPU_ST_N };
+       PPU_ST_BANDED, PPU_ST_SKIPPED, PPU_ST_PARTIAL, PPU_ST_ROWS, PPU_ST_CHK, PPU_ST_CHK_BAD, PPU_ST_CHANGED, PPU_ST_T_PRE, PPU_ST_PRE_LOST, PPU_ST_EARLY, PPU_ST_T_GAP, PPU_ST_T_GAPE,
+       PPU_ST_T_WAIT,                       /* time waiting for the DSP (F030SMW's throttle) */
+       PPU_ST_N };
 /* The last frame no program took: pages << 16 | stream words; then its
  * program << 16 | sprite pages ($FF << 16: the plan failed, e.g. mixed
  * Mode 7 and tile rows). Then the frames sent by DMA playback (SSI), those whose colour

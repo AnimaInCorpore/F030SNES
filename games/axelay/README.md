@@ -21,6 +21,10 @@ Cartridge: LoROM, 1 MiB, no coprocessor. ROM MD5 `699bbdffab13c41fa8d4a9b3c25d60
   from the game's tables; not yet checked picture by picture against snes9x.
 - The fixes so far and how they were found: [analysis/axelay.md](analysis/axelay.md).
 
+The DSP renderer and the list compositor are the copy the SNES ports share (games/sciv is the reference;
+analysis/porting-notes.md, 2026-11-12). `AXLX_LC_FIXED=0` turns the compositor's fixed screen plan off (Mode 7 rows, colour math and HDMA layout splits then go to the
+exact renderer); 1 by default.
+
 ## Build and run
 
 Put `Axelay (USA).zip` (or the `.sfc`) into `assets/`. The program reads the

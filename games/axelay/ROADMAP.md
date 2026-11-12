@@ -20,3 +20,7 @@ Next, in order:
    coverage-seeded discovery, jump-table completion, an opcode bench on a
    68030 model, a per-instruction cycle profiler.
 6. **Sound** on the DSP, as in the other ports' roadmaps.
+
+## Merged DSP renderer (2026-11-12)
+
+Took the merged reference (games/sciv): F030SMW's window-edge rule, `AXLX_LC_FIXED` (1), the planner and compositor changes. Over 6000 frames (Hatari v2.6.1-devel (Oct 20 2026), emulated): 580 → 580 pictures. Details: analysis/porting-notes.md, 2026-11-12.
