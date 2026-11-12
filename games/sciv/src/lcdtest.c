@@ -111,7 +111,7 @@ int lcdtest_main(void)
         for (uint32_t i = 1; i < n; i++) put(rd32(&w));
         uint32_t t2 = prof_now();
         uint32_t spin;
-        for (spin = 0; spin < 4000000 && !m7t_record_done(); spin++) {}
+        for (spin = 0; spin < 50000000 && !m7t_record_done(); spin++) {}
         uint32_t t3 = prof_now();
         int bad = 0;
         uint32_t first = 0;
@@ -135,7 +135,7 @@ int lcdtest_main(void)
             e = expect + first * 2;
             say(" want $", rd16(&e));
         }
-        if (spin == 4000000) {                      /* the DSP sent fewer words than the list should hold: it is stuck */
+        if (spin == 50000000) {                     /* the DSP sent fewer words than the list should hold: it is stuck (F030DKC's limit) */
             m7t_print(" TIMEOUT\n");
             bad_total++;
             break;

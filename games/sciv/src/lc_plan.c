@@ -1,4 +1,5 @@
 /* The list compositor's planner: see lc_plan.h. */
+#include <stddef.h>
 #include "lc_plan.h"
 
 /* Checkpoint timing (1/38400 s, Falcon builds only: LC_PROF set by the build): [0] replay, [1] VRAM, [2] layers,
@@ -25,8 +26,8 @@ uint32_t lc_prof[10];
 #define NGR LC_NGR
 #define WINW LC_WINW
 
-/* The pixels a window hides, per layer (BG1-4, OBJ) of one row: ppu_win_spans' spans {x, length}. */
-typedef struct { uint8_t n[5]; uint16_t sp[5][3][2]; } WinRow;
+/* The pixels a window hides, per layer (BG1-4, OBJ) of one row (from ppu_win_spans; F030SMW's edge rule, below). */
+typedef struct { uint8_t n[5]; int16_t sp[5][3][2]; } WinRow;      /* spans {from, to) in screen x; one touching the row's edge goes on beyond it */
 static WinRow winrows[2][PPU_H];        /* per plan, two sets: this frame's and the last one's */
 static uint8_t winwl[2][PPU_H];         /* per row, the layers a window masks (bit i); valid when State.wany */
 typedef struct {
@@ -45,9 +46,6 @@ typedef struct {
     int math_bad, cgram_bad;             /* visible rows need colour changes the ring cannot represent */
     int fixed, gfx_bad, cur_kind, color;
     int split;                          /* lc_split_ring: rows differ in mode/layers/vertical origin but the ring still serves the anchor rows */
-    uint8_t odd[PPU_H];                 /* split: rows whose configuration is not the anchor's: composed whenever anything changed */
-    uint8_t rowkind[PPU_H];
-    FixedRow cur_fixed, fixedrows[PPU_H];
     int nofill;                         /* lc_covers: fill_rows leaves the planner's buffers alone */
     int brow;                           /* from this row on forced blank (an IRQ's INIDISP write) shows nothing: PPU_H when never */
     uint8_t varmask;                    /* layers whose horizontal scroll differs between rows (HDMA) */
@@ -57,6 +55,11 @@ typedef struct {
     uint16_t cur_h[4];
     int last_row;
     uint16_t rowh[4][PPU_H];            /* those layers' horizontal scroll by row (filled for all four once any varies) */
+    /* The per-row configurations of the fixed screen plan and the split ring, last: ~20 KB that st_bytes() leaves out
+     * (not cleared, kept or filled) when neither is on (F030CT's planner took twice the 68030 time with them). */
+    uint8_t odd[PPU_H];                 /* split: rows whose configuration is not the anchor's: composed whenever anything changed */
+    uint8_t rowkind[PPU_H];
+    FixedRow cur_fixed, fixedrows[PPU_H];
 } State;
 
 typedef struct {
@@ -71,6 +74,13 @@ typedef struct {
 } Prev;
 
 static Prev pv;
+
+static int rows_kept(void);
+/* The bytes of a State the planner clears and keeps: without the fixed screen plan and the split ring, not the rows. */
+static unsigned st_bytes(void)
+{
+    return rows_kept() ? (sizeof(State) + 3) & ~3u : (offsetof(State, odd) + 3) & ~3u;
+}
 
 /* the non-blank cells of the layers that move in the ring, below */
 typedef struct {
@@ -127,6 +137,17 @@ static int differs(const uint8_t *a, const uint8_t *b, int n)
 #define LC_SPLIT_RING 0
 #endif
 int lc_split_ring = LC_SPLIT_RING;
+/* 1: Mode 7 rows, half-subscreen colour math and HDMA splits of mode, layers or vertical origin take the fixed screen plan
+ * (F030SCIV); 0: such frames are not covered and go to the exact renderer, as in F030CT, whose planner they cost far more
+ * 68030 time than they saved there (analysis/porting-notes.md, the merged renderer). */
+#ifndef LC_FIXED
+#define LC_FIXED 1
+#endif
+int lc_fixed_screen = LC_FIXED;
+static int rows_kept(void)
+{
+    return lc_fixed_screen || lc_split_ring;
+}
 uint32_t lc_fixed_why;                  /* why the last frame took the fixed plan: 1 Mode 7 row, 2 colour math, 3 a register that decides the layout, 4 a vertical scroll */
 uint32_t lc_diff;                       /* the first register that made rows differ: reg << 16 | row << 8 | value; 1 << 24: a vertical scroll */
 
@@ -138,7 +159,15 @@ static void win_of(const PpuRegs *s, uint8_t *wl, WinRow *wr)
     if (!*wl) return;
     for (int i = 0; i < 5; i++) {
         for (int k = 0; k < 3; k++) wr->sp[i][k][0] = wr->sp[i][k][1] = 0;
-        if ((*wl >> i) & 1) wr->n[i] = (uint8_t)ppu_win_spans(s, i, wr->sp[i]);
+        if (!((*wl >> i) & 1)) continue;
+        uint16_t sp[3][2];
+        int n = ppu_win_spans(s, i, sp);
+        for (int k = 0; k < n; k++) {
+            int a = sp[k][0], e = a + sp[k][1];
+            wr->sp[i][k][0] = (int16_t)(a == 0 ? -64 : a);
+            wr->sp[i][k][1] = (int16_t)(e == 256 ? 320 : e);
+        }
+        wr->n[i] = (uint8_t)n;
     }
 }
 
@@ -147,8 +176,10 @@ static void fill_rows(State *c, int y0, int y1)
 {
     if (c->nofill) return;
     for (int y = y0; y < y1; y++) {
-        c->rowkind[y] = (uint8_t)c->cur_kind;
-        copy_bytes(&c->fixedrows[y], &c->cur_fixed, sizeof c->cur_fixed);
+        if (rows_kept()) {
+            c->rowkind[y] = (uint8_t)c->cur_kind;
+            copy_bytes(&c->fixedrows[y], &c->cur_fixed, sizeof c->cur_fixed);
+        }
         for (int b = 0; b < 4; b++) c->rowh[b][y] = c->cur_h[b];
         winwl[c->wb][y] = c->cur_wl;
         if (c->cur_wl) winrows[c->wb][y] = c->cur_win;
@@ -177,6 +208,7 @@ static void cap_fn(void *ctx, int row, const PpuRegs *s)
         if (mode != 7 && (s->r[0x05] & 0xF0)) c->gfx_bad |= 0x40;
         if ((s->r[0x06] & 0xF0) && (s->r[0x06] & 0x0F & s->r[0x2C])) c->rows_mos = 1;
         if (mode == 7) {
+            if (!lc_fixed_screen) c->gfx_bad |= 0x20;
             c->fixed = 1;
             lc_fixed_why = 1;
             if (ppu_win_layers(s) || (s->r[0x33] & 0x40)) c->gfx_bad |= 0x20; /* no M7 windows/EXTBG */
@@ -185,7 +217,7 @@ static void cap_fn(void *ctx, int row, const PpuRegs *s)
     if (lc_refuse_math && !(s->r[0x00] & 0x80)) {
         if (((s->r[0x30] >> 4) & 3) != 3 && (s->r[0x31] & 0x3F)) {
             uint32_t sub = ppu_sub_cfg(s, s->cgram);
-            if (sub && !(sub & 0x40000)) { if (lc_split_ring) c->split = 1; else { c->fixed = 1; lc_fixed_why = 2; } c->color = 1; }
+            if (sub && !(sub & 0x40000) && lc_fixed_screen) { if (lc_split_ring) c->split = 1; else { c->fixed = 1; lc_fixed_why = 2; } c->color = 1; }
             else c->math_bad = 1;
         }
         if (s->cgwrites) c->cgram_bad = 1;
@@ -209,17 +241,23 @@ static void cap_fn(void *ctx, int row, const PpuRegs *s)
         for (int i = 0; i < 0x100; i++) {
             if ((i >= 0x0D && i <= 0x14) || i == 0x21 || i == 0x22 || (i >= 0x23 && i <= 0x2B) || i == 0x2E || i == 0x2F) continue;
             if (i == 0x05 || (i >= 0x07 && i <= 0x0C) || (i >= 0x1A && i <= 0x20) || i == 0x2C || i == 0x30 || i == 0x31) {
-                if (s->r[i] != c->r[i]) { if (lc_split_ring) c->split = 1; else { c->fixed = 1; lc_fixed_why = 3; } }
+                if (s->r[i] != c->r[i]) {
+                    if (!lc_fixed_screen && !lc_split_ring) { c->uniform = 0; lc_diff = (uint32_t)i << 16 | (uint32_t)row << 8 | s->r[i]; return; }
+                    if (lc_split_ring) c->split = 1; else { c->fixed = 1; lc_fixed_why = 3; }
+                }
                 continue;
             }
             if (s->r[i] != c->r[i]) { c->uniform = 0; lc_diff = (uint32_t)i << 16 | (uint32_t)row << 8 | s->r[i]; return; }
         }
         for (int b = 0; b < 4; b++)
-            if (s->bgofs[b * 2 + 1] != c->bgofs[b * 2 + 1]) { if (lc_split_ring) c->split = 1; else { c->fixed = 1; lc_fixed_why = 4; } }
+            if (s->bgofs[b * 2 + 1] != c->bgofs[b * 2 + 1]) {
+                if (!lc_fixed_screen && !lc_split_ring) { c->uniform = 0; lc_diff = 0x1000000u | (uint32_t)b << 16 | (uint32_t)row << 8; return; }
+                if (lc_split_ring) c->split = 1; else { c->fixed = 1; lc_fixed_why = 4; }
+            }
         fill_rows(c, c->last_row, row);
         c->last_row = row;
         c->cur_kind = mode == 7 ? 2 : 1;
-        fixed_row(&c->cur_fixed, s);
+        if (rows_kept()) fixed_row(&c->cur_fixed, s);
         for (int b = 0; b < 4; b++) {
             if (s->bgofs[b * 2] != c->cur_h[b]) c->varmask |= (uint8_t)(1u << b);
             c->cur_h[b] = s->bgofs[b * 2];
@@ -235,7 +273,7 @@ static void cap_fn(void *ctx, int row, const PpuRegs *s)
     for (int b = 0; b < 4; b++) c->cur_h[b] = s->bgofs[b * 2];
     c->last_row = 0;
     c->cur_kind = (s->r[0x00] & 0x80) ? 0 : mode == 7 ? 2 : 1;
-    fixed_row(&c->cur_fixed, s);
+    if (rows_kept()) fixed_row(&c->cur_fixed, s);
     if (s->r[0x00] & 0x80) c->blank++;
     win_of(s, &c->cur_wl, &c->cur_win);
     if (c->cur_wl) c->wany = 1;
@@ -491,7 +529,7 @@ static uint16_t hid16(const WinRow *wr, int layer, int xs)
 {
     uint32_t m = 0;
     for (int k = 0; k < wr->n[layer]; k++) {
-        int a = wr->sp[layer][k][0], e = a + wr->sp[layer][k][1];
+        int a = wr->sp[layer][k][0], e = wr->sp[layer][k][1];
         int lo = a > xs ? a : xs, hi = e < xs + 16 ? e : xs + 16;
         if (lo < hi) m |= (((1u << (hi - lo)) - 1) << (lo - xs));
     }
@@ -729,10 +767,19 @@ static int segs_ok(const State *st, const PpuInput *in)
 #endif
 int lc_refuse_math = LC_REFUSE_MATH;
 
+/* The mode at the frame's start, forced blank or not (F030CT's rule): a scene that holds forced blank in a mode the
+ * compositor cannot draw is refused, so the compositor lets go and the exact renderer's cheap blank path takes it.
+ * Covering it as an empty blank kept the compositor in a blank hold through CT's long scene changes, and the game
+ * starved behind it (the merged renderer, 2026-11-12). */
+static int mode_bad(int mode)
+{
+    return !(mode == 0 || mode == 1 || (mode == 7 && lc_fixed_screen));
+}
+
 static uint32_t why_bits(const State *st, const PpuInput *in)
 {
     return st->cgram_bad << 10 | st->math_bad << 9 | (st->vis < 1) | (!st->uniform) << 1 | (st->rows_mos != 0) << 3 | (st->blank != 0) << 4 |
-           st->gfx_bad | (!segs_ok(st, in)) << 7 | (!st->fixed && ring_varies(st)) << 8;
+           st->gfx_bad | (!segs_ok(st, in)) << 7 | (!st->fixed && ring_varies(st)) << 8 | mode_bad(st->r[0x05] & 7) << 5;
 }
 
 /* With exact colour required, inspect HDMA/IRQ colour writes as well as the
@@ -754,7 +801,7 @@ static void capture(const PpuInput *in, State *st)
 int lc_covers(const PpuInput *in)
 {
     static State cs;
-    clear4(&cs, (sizeof cs + 3) & ~3u);
+    clear4(&cs, st_bytes());
     cs.uniform = 1;
     cs.brow = PPU_H;
     cs.nofill = 1;                      /* the window and scroll rows are the planner's: this call only looks at the registers */
@@ -841,7 +888,7 @@ static void fixed_plan(const PpuInput *in, const State *st, LcPlan *plan, const 
     pv.nblank = 0;
     clear4(pv.blank, sizeof pv.blank);
     pv.wx = pv.wy = 0;
-    copy_bytes(&pv.st, st, sizeof *st);
+    copy_bytes(&pv.st, st, st_bytes());
     pv.valid = 1;
     for (int b = 0; b < 4; b++) nbc[b].valid = 0;
 }
@@ -871,7 +918,7 @@ int lc_plan(const PpuInput *in, LcPlan *plan, const uint8_t *vpages)
         copy_bytes(st.oam, oam, sizeof st.oam);
         st.oam_p = oam;
     } else {
-        clear4(&st, (sizeof st + 3) & ~3u);
+        clear4(&st, st_bytes());
         st.uniform = 1;
         st.brow = PPU_H;
         st.wb = pv.valid ? (uint8_t)(pv.st.wb ^ 1) : 0;
@@ -1095,7 +1142,7 @@ int lc_plan(const PpuInput *in, LcPlan *plan, const uint8_t *vpages)
 planned:
     pv.wx = wx;
     pv.wy = wy;
-    copy_bytes(&pv.st, &st, sizeof st);
+    copy_bytes(&pv.st, &st, st_bytes());
     pv.valid = 1;
     TK(4);
     return 0;

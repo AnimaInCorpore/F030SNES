@@ -93,3 +93,7 @@ set by the VRAM write hook and by DMA descriptors, and the bitmaps/descriptors
 (not data) go over SSI/DMA to the DSP, which owns the VRAM mirror and dirty
 planning. First step: survey every runtime path where the CPU reads or copies
 VRAM-bound data, and check that the packed VRAM mirror fits in DSP memory.
+
+## Merged DSP renderer (2026-11-12)
+
+This port's copy is the reference for the other SNES ports now. It took F030SMW's window-edge rule, F030DKC's LCDTEST wait, `SCIVX_LC_FIXED` (1, as before), a smaller planner state without the fixed plan, `mode_bad` (a blank frame in a mode the compositor cannot draw is refused) and the `SMKX_LC_INIDISP`/`SMKX_LC_WRAM_SNAP` switches. Over 6000 frames (Hatari v2.6.1-devel (Oct 20 2026), emulated): 437 → 429 pictures (the compositor is off; this is the layout's ±2%). Details: analysis/porting-notes.md, 2026-11-12.

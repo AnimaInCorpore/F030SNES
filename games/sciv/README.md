@@ -11,6 +11,10 @@ Status: the translated game runs in the patched Hatari through the intro, the
 title menu, name entry and stage 1 (see [ROADMAP.md](ROADMAP.md)). Speed on a
 real Falcon has not been measured.
 
+The DSP renderer and the list compositor here are the reference copy the other SNES ports take over (
+analysis/porting-notes.md, 2026-11-12). `SCIVX_LC_FIXED=0` turns the compositor's fixed screen plan off (Mode 7 rows, colour math and HDMA layout splits then go to the
+exact renderer); 1 by default.
+
 ## Build and run
 
 Put the ROM at `assets/Super Castlevania IV (USA).zip` (MD5

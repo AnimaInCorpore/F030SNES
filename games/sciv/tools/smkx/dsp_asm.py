@@ -28,8 +28,8 @@ error count decides. The image holds P-space words only, below P:$0200
 
 from __future__ import annotations
 
-import re
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -38,8 +38,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 TOOLS = ROOT.parents[2] / "F030Arcade/third_party/asm56k"
-DOSBOX = (os.environ.get("DOSBOX") or shutil.which("dosbox-x")
-          or shutil.which("dosbox-staging") or shutil.which("dosbox"))
+DOSBOX = (os.environ.get("DOSBOX") or shutil.which("dosbox-x") or shutil.which("dosbox-staging")
+          or shutil.which("dosbox") or "/opt/homebrew/bin/dosbox-x")
 
 
 def assemble(src: Path, prog: bool = False, defines: tuple = ()):
@@ -55,14 +55,13 @@ def assemble(src: Path, prog: bool = False, defines: tuple = ()):
         (t / "B.BAT").write_text(
             f"@ECHO OFF\r\nASM56000.EXE -q -a -b{name}.CLD -l{name}.LST {name}.ASM\r\n"
             f"CLDLOD.EXE {name}.CLD > {name}.LOD\r\nEXIT\r\n")
-        if not DOSBOX:
-            raise SystemExit("DSP assembly needs dosbox-x, dosbox-staging or dosbox on PATH (or DOSBOX set)")
         if "dosbox-x" in Path(DOSBOX).name.lower():
             command = [DOSBOX, "-nopromptfolder", "-nogui", "-nomenu", "-defaultconf", "-silent",
                        "-c", f"mount c {t}", "-c", "c:", "-c", "B.BAT"]
-        else:
+        else:                       # DOSBox Staging (F030SCIV's finding): no window, no sound
             command = [DOSBOX, "--noprimaryconf", "--set", "output=texture", str(t / "B.BAT")]
-        subprocess.run(command,
+        env = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy")
+        subprocess.run(command, env=env,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
         lst = (t / f"{name}.LST").read_text(errors="replace") if (t / f"{name}.LST").exists() else ""
         m = re.search(r"^\s*(\d+)\s+Errors", lst, re.M)

@@ -460,6 +460,11 @@ int smkx_lc_boot(void)
 }
 
 /* The frame's inputs as they are now, in private arrays (the VRAM stays the live one). */
+/* SMKX_LC_WRAM_SNAP=0: no private WRAM copy (F030SMW2: its jobs are short, the 128 KiB copy cost a third of its compositor
+ * pictures in the intro, and its HDMA tables may be in the SuperFX's RAM, which the copy does not cover). */
+#ifndef SMKX_LC_WRAM_SNAP
+#define SMKX_LC_WRAM_SNAP 1
+#endif
 /* The planner reads the HDMA tables (a scroll or window effect per line) from WRAM, and the game goes on writing them while a
  * plan takes tens of frames: lc_plan reads one version of the tables, the DSP plans of the same job later ones, and the groups
  * the DSP composes are then not those the planner chose (found in the game: bands of a few rows that stayed wrong, in every picture
@@ -498,7 +503,7 @@ static int snapshot(const PpuInput *in, PpuInput *out)
     }
     copy_bytes(log_snap, in->log, (unsigned)in->nlog * sizeof(PpuWrite));
     out->log = log_snap;
-    if (in->ctx && in->abus == ppu_abus_lorom) {
+    if (SMKX_LC_WRAM_SNAP && in->ctx && in->abus == ppu_abus_lorom) {
         const PpuBus *b = (const PpuBus *)in->ctx;
         smkx_lc_cpu(wram_snap, b->wram, 512, 32, 256);        /* 256 rows of 512 bytes */
         bus_snap = *b;
@@ -661,6 +666,15 @@ static void lc_check(const Job *j, int p, int S, int dl)
 }
 #endif
 
+/* The brightness a picture shows with: INIDISP at the frame's start; with SMKX_LC_INIDISP the port's smkx_inidisp()
+ * (F030SMW2: a frame that starts blank and unblanks in its IRQs, src/smkx_video.c). */
+#if SMKX_LC_INIDISP
+extern uint8_t smkx_inidisp(const PpuInput *in);
+#define lc_inidisp(in) smkx_inidisp(in)
+#else
+#define lc_inidisp(in) ((in)->io[0x100])
+#endif
+
 static void finish(Job *j)
 {
     uint32_t t0 = prof_now();
@@ -790,7 +804,7 @@ static int plan_job(const PpuInput *live)
         smkx_lc_blank = 1;
         if (!have_last || (last_inidisp & 0x80)) return 0;
         copy_bytes(j->cgram, in.cgram, 512);
-        j->inidisp = in.io[0x100];
+        j->inidisp = lc_inidisp(&in);
         j->plan.S = last_S;
         j->plan.dl = last_dl;
         j->na = j->nb = 0;
@@ -813,7 +827,7 @@ static int plan_job(const PpuInput *live)
     smkx_lc_stat[3] += (uint32_t)j->plan.ngroups;
     smkx_lc_stat[4] += (uint32_t)j->plan.ncopies;
     copy_bytes(j->cgram, in.cgram, 512);
-    j->inidisp = in.io[0x100];
+    j->inidisp = lc_inidisp(&in);
     int pal_changed = !have_last || j->inidisp != last_inidisp;
     for (int i = 0; i < 512; i++) if (j->cgram[i] != last_cgram[i]) { pal_changed = 1; break; }
     for (int y = 0; y < PPU_H; y++) {

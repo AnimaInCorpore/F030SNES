@@ -48,6 +48,7 @@ extern uint32_t lc_diff;
 extern uint32_t lc_why;
 extern uint32_t lc_fixed_why;           /* why the last frame took the fixed plan: 1 Mode 7 row, 2 colour math, 3 a layout register, 4 a vertical scroll */
 extern int lc_refuse_math;              /* 1: visible colour math or mid-frame CGRAM writes use the exact fallback */
+extern int lc_fixed_screen;             /* 1: Mode 7 rows, colour math and HDMA layout splits take the fixed screen plan (LC_FIXED) */
 extern int lc_split_ring;               /* 1: HDMA splits of mode, layers or vertical origin keep the ring; rows of another
                                          * configuration are composed whenever anything changed */
 
