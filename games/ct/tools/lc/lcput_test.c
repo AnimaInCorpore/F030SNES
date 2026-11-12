@@ -25,6 +25,7 @@ void smkx_set_palette(const uint8_t *cgram, uint8_t inidisp) { (void)cgram; (voi
 int smkx_ppu_boot(int kernel) { (void)kernel; return 1; }
 int smkx_ppu_loaded(void) { return 0; }
 int smkx_ppu_plan_lc(const PpuInput *in, int force_win) { (void)in; (void)force_win; return -1; }
+int smkx_ppu_plan_lc_kind(const PpuInput *in, int force_win, int kind) { (void)kind; return smkx_ppu_plan_lc(in, force_win); }
 void smkx_ppu_keep(int k) { (void)k; }
 void smkx_ppu_restore(int k) { (void)k; }
 void smkx_ppu_send_lc(const uint16_t *mask, uint16_t *list, uint32_t words) { (void)mask; (void)list; (void)words; }
@@ -43,6 +44,11 @@ static uint32_t frnd(void) { rs = rs * 1103515245u + 12345u; return rs >> 8; }
 
 int main(int argc, char **argv)
 {
+    smkx_lc_set_depth(2);
+    if (depth != (SMKX_LC_SYNC ? 1 : 2)) {
+        fprintf(stderr, "snapshot restore overrode synchronous compositor depth\n");
+        return 1;
+    }
     int iters = argc > 1 ? atoi(argv[1]) : 20000, bad = 0, bad2 = 0;
     for (int it = 0; it < iters; it++) {
         int len = 1 + (int)(frnd() % 17), rows = 1 + (int)(frnd() % 224), L0 = (int)(frnd() % LC_N);

@@ -72,6 +72,7 @@ CTX_LC_DIAG ?= 0                  # 1: the compositor's job log (SMKX LCLOG line
 CTX_LC_CHECK ?= 0                 # 1: a debug build: every compositor picture is compared with the CPU reference first (implies CTX_LC_SYNC=1; slow)
 CTX_LC_ALLPAGES ?= 0              # 1: the planner compares every VRAM page instead of trusting the written-pages flags (a check)
 CTX_LC_MATH ?= 1                  # 1: frames with colour math are not drawn by the compositor (it leaves colour math out); 0: it draws them without
+CTX_LC_FIXED ?= 0                 # 1: Mode 7 rows, colour math and HDMA layout splits take the compositor's fixed screen plan (F030SCIV); 0: the exact renderer draws them
 LC_ACTIVE := $(if $(filter 1,$(CTX_TC)),0,$(CTX_LC))
 CTX_HOLD ?= 0                     # 1: at the frame limit write SNAP.BIN and keep the picture up (scripts/lc_shot.py)
 # Scripted joypad input, FRAME:PAD pairs (tools/smkx/input_script.py).
@@ -96,7 +97,7 @@ CTX_DSP_BIN :=
 endif
 ifeq ($(LC_ACTIVE),1)
 CTX_LC_OBJ := $(CTX)/lc_plan.o $(CTX)/smkx_lc.o
-CTX_LC_BIN := $(CTX)/ppulc.bin $(CTX)/ppulcw.bin
+CTX_LC_BIN := $(CTX)/ppulc.bin $(CTX)/ppulcw.bin $(CTX)/ppulc7.bin
 endif
 CTX_C_OBJ := $(CTX_LC_OBJ) $(CTX)/snes_ppu.o $(CTX)/smkx_video.o $(CTX)/palette.o $(CTX)/smkx_m7.o \
   $(CTX)/m7_plan.o $(CTX)/spc700.o $(CTX)/smkx_apu.o $(CTX_DSP_OBJ) $(CTX)/ppu_dsp_plan.o
@@ -104,7 +105,7 @@ CTX_C_OBJ := $(CTX_LC_OBJ) $(CTX)/snes_ppu.o $(CTX)/smkx_video.o $(CTX)/palette.
 # C that translated code calls (the APU glue) runs with the VBL enabled; the
 # VBL runs the translated NMI on the interrupted registers, so gcc must not
 # borrow a5 (WRAM) or a6 (the 65816 stack) there (F030SMK's finding).
-$(CTX_LC_OBJ): CTX_FIXED := -DLC_PROF -DLC_BLIT_MIN=$(CTX_LC_BLIT_MIN) -DLC_REFUSE_MATH=$(CTX_LC_MATH) -DSMKX_LC_SYNC=$(if $(filter 1,$(CTX_LC_CHECK)),1,$(CTX_LC_SYNC)) -DSMKX_LC_CHECK=$(CTX_LC_CHECK) -DSMKX_LC_ALLPAGES=$(CTX_LC_ALLPAGES) -DSMKX_LC_DIAG=$(CTX_LC_DIAG) -DSMKX_SNAP_FROM=$(CTX_SNAP_FROM)
+$(CTX_LC_OBJ): CTX_FIXED := -DLC_PROF -DLC_FIXED=$(CTX_LC_FIXED) -DLC_BLIT_MIN=$(CTX_LC_BLIT_MIN) -DLC_REFUSE_MATH=$(CTX_LC_MATH) -DSMKX_LC_SYNC=$(if $(filter 1,$(CTX_LC_CHECK)),1,$(CTX_LC_SYNC)) -DSMKX_LC_CHECK=$(CTX_LC_CHECK) -DSMKX_LC_ALLPAGES=$(CTX_LC_ALLPAGES) -DSMKX_LC_DIAG=$(CTX_LC_DIAG) -DSMKX_SNAP_FROM=$(CTX_SNAP_FROM)
 $(CTX)/spc700.o $(CTX)/smkx_apu.o: CTX_FIXED := -ffixed-a5 -ffixed-a6 -DSMKX_APU_FRAME=$(CTX_APU_FRAME)
 
 $(CTX)/%.o: src/%.c src/snes_ppu.h src/palette.h src/smkx_m7.h src/m7_plan.h src/smkx_prof.h src/spc700.h \
@@ -115,7 +116,7 @@ $(CTX)/%.o: src/%.c src/snes_ppu.h src/palette.h src/smkx_m7.h src/m7_plan.h src
 CTX_FLAGS := FRAMES=$(CTX_FRAMES) RENDER=$(CTX_RENDER) \
   SNAP_EVERY=$(CTX_SNAP_EVERY) M7_DSP=$(CTX_M7_DSP) PROFILE=$(CTX_PROFILE) \
   PROFILE_FROM=$(CTX_PROFILE_FROM) PARTIAL_CHECK=$(CTX_PARTIAL_CHECK) PARTIAL=$(CTX_PARTIAL) APU_FRAME=$(CTX_APU_FRAME) DIAG=$(CTX_DIAG) LZ=$(CTX_LZ) LZ_CHECK=$(CTX_LZ_CHECK) TC=$(CTX_TC) \
-  SNAP_FROM=$(CTX_SNAP_FROM) LC=$(LC_ACTIVE) LC_BLIT_MIN=$(CTX_LC_BLIT_MIN) LC_MATH=$(CTX_LC_MATH) LC_SYNC=$(CTX_LC_SYNC) LC_CHECK=$(CTX_LC_CHECK) LC_ALLPAGES=$(CTX_LC_ALLPAGES) LC_DIAG=$(CTX_LC_DIAG) HOLD=$(CTX_HOLD)
+  SNAP_FROM=$(CTX_SNAP_FROM) LC=$(LC_ACTIVE) LC_BLIT_MIN=$(CTX_LC_BLIT_MIN) LC_MATH=$(CTX_LC_MATH) LC_FIXED=$(CTX_LC_FIXED) LC_SYNC=$(CTX_LC_SYNC) LC_CHECK=$(CTX_LC_CHECK) LC_ALLPAGES=$(CTX_LC_ALLPAGES) LC_DIAG=$(CTX_LC_DIAG) HOLD=$(CTX_HOLD)
 $(CTX)/flags.stamp: FORCE | $(CTX)/sources.txt
 	@test "$$(cat $@ 2>/dev/null)" = "$(CTX_FLAGS)" || echo "$(CTX_FLAGS)" > $@
 
@@ -140,7 +141,7 @@ $(CTX)/info.i: $(CTX)/sources.txt ../../tools/port_info.py ../../tools/games.py 
 	python3 ../../tools/port_info.py ct $@ --rom $(CTX)/ct.sfc --wait $(INFO_WAIT)
 
 $(CTX)/CTX.TOS: $(CTX)/sources.txt falcon/smkx_rt.s falcon/smkx_rt.i falcon/smkx_info.s $(CTX)/info.i falcon/ct_lz.s \
-  falcon/smkx_video.s falcon/smkx_lcput.s falcon/smkx_m7dsp.s falcon/smkx_dspboot.s $(CTX_C_OBJ) $(CTX)/flags.stamp \
+  falcon/smkx_video.s falcon/smkx_lcput.s falcon/ssi_play.s falcon/smkx_m7dsp.s falcon/smkx_dspboot.s $(CTX_C_OBJ) $(CTX)/flags.stamp \
   $(CTX)/oklab555.bin $(CTX)/m7c2p.bin $(CTX)/ppu.bin $(CTX)/ppu7.bin $(CTX)/ppuw.bin $(CTX_LC_BIN) $(CTX_DSP_BIN) $(CTX)/input.s
 	$(VASM) -Felf -m68030 -quiet -nowarn=62 -Ifalcon -I$(CTX) -DSMKX_FRAMES=$(CTX_FRAMES) \
 	  -DSMKX_RENDER=$(CTX_RENDER) -DSMKX_SNAP_EVERY=$(CTX_SNAP_EVERY) -DSMKX_SNAP_FROM=$(CTX_SNAP_FROM) -DSMKX_LC=$(LC_ACTIVE) -DSMKX_HOLD=$(CTX_HOLD) \
@@ -192,7 +193,7 @@ PPUTEST_FRAMES_DIR ?= $(CTX)/pputest/field1.BIN $(CTX)/pputest/field2.BIN $(CTX)
 # runtime built with CTX_SNAP_EVERY): tile, Mode 7 and sprite frames of several scenes.
 PPUTEST_FRAMES ?= $(if $(wildcard $(CTX)/pputest/field1.BIN),$(PPUTEST_FRAMES_DIR),$(wildcard $(addprefix $(CTX)/F,0000040.BIN 0000182.BIN 0000202.BIN 0000904.BIN 0000944.BIN 0000B80.BIN 0000E80.BIN 0001388.BIN 000140E.BIN 0001547.BIN 0001640.BIN 00016CF.BIN 0001840.BIN 0001902.BIN 0001A02.BIN)))
 
-$(CTX)/ppu.bin: falcon/dsp/ppu.asm tools/smkx/dsp_asm.py
+$(CTX)/ppu.bin: falcon/dsp/ppu.asm falcon/dsp/retained.inc tools/smkx/dsp_asm.py
 	mkdir -p $(CTX)
 	python3 -m tools.smkx.dsp_asm --boot --define M7K=0 --define WIN=0 --define LCB=0 $< $@
 
@@ -216,6 +217,11 @@ $(CTX)/ppulcw.bin: falcon/dsp/ppu.asm tools/smkx/dsp_asm.py
 	mkdir -p $(CTX)
 	python3 -m tools.smkx.dsp_asm --boot --define M7K=0 --define WIN=1 --define LCB=1 $< $@
 
+# ... and with the Mode 7 kernel (frames with Mode 7 rows, F030SCIV)
+$(CTX)/ppulc7.bin: falcon/dsp/ppu.asm tools/smkx/dsp_asm.py
+	mkdir -p $(CTX)
+	python3 -m tools.smkx.dsp_asm --boot --define M7K=1 --define WIN=0 --define LCB=1 $< $@
+
 PPUTEST_RANDOM ?= 32
 
 build/dsp_rand: tools/dsp_rand.c tools/dsp_model.c tools/dsp_model.h src/ppu_dsp_plan.c src/ppu_dsp.h src/m7_plan.c \
@@ -235,7 +241,7 @@ $(CTX)/t_pputest.o: src/pputest.c src/ppu_dsp.h src/snes_ppu.h src/smkx_prof.h
 	mkdir -p $(CTX)
 	$(CROSS_CC) $(CROSS_CFLAGS) -c -o $@ $<
 
-$(CTX)/PPUTEST.TOS: falcon/pputest.s falcon/smkx_dspboot.s $(CTX)/ppu.bin $(CTX)/ppu7.bin $(CTX)/ppuw.bin $(CTX)/ppu_tests.bin \
+$(CTX)/PPUTEST.TOS: falcon/pputest.s falcon/ssi_play.s falcon/smkx_dspboot.s $(CTX)/ppu.bin $(CTX)/ppu7.bin $(CTX)/ppuw.bin $(CTX)/ppu_tests.bin \
   $(CTX)/t_pputest.o
 	$(VASM) -Felf -m68030 -quiet -nowarn=62 -I$(CTX) -Ifalcon -o $(CTX)/pputest.o falcon/pputest.s
 	$(VLINK) -b ataritos -tos-flags 1 -o $@ $(CTX)/pputest.o $(CTX)/t_pputest.o
@@ -447,8 +453,13 @@ $(LC)/lcput_test: tools/lc/lcput_test.c src/smkx_lc.c src/lc_plan.c src/lc_plan.
 	mkdir -p $(LC)
 	$(CC) -Isrc -DLC_BLIT_MIN=24 $(CPPFLAGS) $(CFLAGS) -Wno-unused $(LDFLAGS) -o $@ tools/lc/lcput_test.c src/lc_plan.c src/snes_ppu.c -lm
 
-check-lc-put: $(LC)/lcput_test
+$(LC)/lcput_sync: tools/lc/lcput_test.c src/smkx_lc.c src/lc_plan.c src/lc_plan.h src/snes_ppu.c src/snes_ppu.h src/smkx_ppu.h src/ppu_dsp.h | build
+	mkdir -p $(LC)
+	$(CC) -Isrc -DLC_BLIT_MIN=24 -DSMKX_LC_SYNC=1 $(CPPFLAGS) $(CFLAGS) -Wno-unused $(LDFLAGS) -o $@ tools/lc/lcput_test.c src/lc_plan.c src/snes_ppu.c -lm
+
+check-lc-put: $(LC)/lcput_test $(LC)/lcput_sync
 	$(LC)/lcput_test
+	$(LC)/lcput_sync 0
 
 $(LC)/lc_why: tools/lc/lc_why.c tools/lc/lc_model.c src/lc_plan.c src/lc_plan.h src/snes_ppu.c src/snes_ppu.h | build
 	mkdir -p $(LC)
@@ -472,7 +483,7 @@ $(CTX)/t_lcdtest.o: src/lcdtest.c src/ppu_dsp.h src/smkx_prof.h
 	mkdir -p $(CTX)
 	$(CROSS_CC) $(CROSS_CFLAGS) -c -o $@ $<
 
-$(CTX)/LCDTEST.TOS: falcon/lcdtest.s falcon/smkx_dspboot.s $(CTX)/ppulc.bin $(CTX)/ppulcw.bin $(CTX)/lcd_tests.bin $(CTX)/t_lcdtest.o
+$(CTX)/LCDTEST.TOS: falcon/lcdtest.s falcon/smkx_dspboot.s $(CTX)/ppulc.bin $(CTX)/ppulcw.bin $(CTX)/ppulc7.bin $(CTX)/lcd_tests.bin $(CTX)/t_lcdtest.o
 	$(VASM) -Felf -m68030 -quiet -nowarn=62 -I$(CTX) -Ifalcon -o $(CTX)/lcdtest.o falcon/lcdtest.s
 	$(VLINK) -b ataritos -tos-flags 1 -o $@ $(CTX)/lcdtest.o $(CTX)/t_lcdtest.o
 

@@ -26,6 +26,7 @@
 	xdef	ppuw_image,ppuw_image_bytes
 	ifne	SMKX_LC
 	xdef	ppulc_image,ppulc_image_bytes,ppulcw_image,ppulcw_image_bytes
+	xdef	ppulc7_image,ppulc7_image_bytes
 	xref	smkx_lc_active,smkx_lc_window,smkx_lc_stat,lc_prof,smkx_vid_stat
 	xdef	smkx_vid_set_window,smkx_lc_cpu,smkx_lc_blit,smkx_lc_blit_busy,smkx_lc_dcache_clear
 	endif
@@ -1397,7 +1398,7 @@ rt_status:
 					; frames with the sub screen, frames
 					; in bands (true colour)
 	lea	smkx_ppu_stat,a1	; src/smkx_ppu.h (PPU_ST_N)
-	moveq	#22,d6			; PPU_ST_N - 1
+	moveq	#22,d6			; up to PPU_ST_T_GAPE (src/smkx_ppu.h; PPU_ST_T_WAIT is F030SMW's)
 .pc:	move.l	(a1)+,d7
 	bsr	rt_print_hex8
 	lea	msg_slash,a0

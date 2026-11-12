@@ -44,6 +44,10 @@ Everything SMK learnt so far, and what it means here, is in
 [analysis/porting-notes.md](analysis/porting-notes.md);
 `analysis/translator.md` is the SMK design document.
 
+The DSP renderer and the list compositor are the copy the SNES ports share (games/sciv is the reference;
+analysis/porting-notes.md, 2026-11-12). `CTX_LC_FIXED=1` gives the compositor games/sciv's fixed screen plan (Mode 7 rows, colour math
+and HDMA layout splits); 0 by default.
+
 ## Build
 
 ```sh

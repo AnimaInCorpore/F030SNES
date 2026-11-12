@@ -57,3 +57,7 @@ Next, in order:
      SSI in time; one combined DSP program (audio at interrupt level, c2p in
      the main loop);
    - confirm the budget on a real Falcon (Hatari's DSP timing is not one).
+
+## Merged DSP renderer (2026-11-12)
+
+Took games/sciv's renderer and compositor (raw page DMA, LC7, the fixed screen plan behind `CTX_LC_FIXED`, off) and F030SMW's window-edge rule; CT's own fixes are in the reference now. Over 12000 frames (Hatari v2.6.1-devel (Oct 20 2026), emulated): 686 → 673 pictures (within the ±2% the program layout alone makes), the game 9733 → 9777 NMIs, the planner 1705 → 1528 ticks per plan, compositor coverage identical on 179 snapshots. Found: a blank hold that starved the game (fixed in the reference, `mode_bad`). Details: analysis/porting-notes.md, 2026-11-12.

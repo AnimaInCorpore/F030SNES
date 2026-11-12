@@ -88,6 +88,9 @@
 ;                   host port
 ;   $000009 SSIOFF  (over the SSI) commands from the host port again
 
+	if	@def(DR)==0
+DR	equ	0
+	endif
 	include	'ioequ.inc'
 
 TIE	equ	14			; SSI CRB
@@ -98,8 +101,10 @@ TIE	equ	14			; SSI CRB
 ; hold 1024 words, ppu_dsp.h DSP_LC_STREAM_MAX; all 93 VRAM page slots stay). Everything else as for the tile
 ; program. (F030CT, 2026-10-01: they were at X:$3000-$30FF = P:$7000, which cost 16 page slots; CT's field frames
 ; read up to 91 pages.)
-PROF	equ	0			; profiling builds: 1 no layers, 2 no sprites, 4 no compose,
+	if	@def(PROF)==0
+PROF	equ	0			; profiling builds (--define PROF=n): 1 no layers, 2 no sprites, 4 no compose,
 					; 8 no slivers, 16 no descriptor work (wrong output)
+	endif
 
 ; stream slots (ppu_dsp.h)
 S_INIDISP	equ	0
@@ -236,6 +241,7 @@ OBJA	equ	$0C00		; 10 arrays x 18 groups: planes 0-6, the mask
 OM	equ	$0CD0		; OBJ mask per priority, 4 x 16 groups
 LIST	equ	$0D10		; in-range sprites, 32
 PBLK	equ	$0D30		; palette plane blocks: 4 layers x 8 x 6
+RAWPACK	equ	$0DF0		; raw SSI page conversion, outside the palette blocks
 REV	equ	$0E00
 AT	equ	$0F00		; attribute tables: 4 layers x 64 (desc)
 RING	equ	$1000
@@ -312,6 +318,16 @@ NPV	equ	$165A		;   and their complements
 SRCBUF	equ	$1660		;   the planes the checkerboard shows
 	endif
 	if	LCB
+	if	M7K
+MASKS	equ	$3300		; outside the Mode 7 plane, stream and lookup tables
+RMASK	equ	$33E0
+LCN	equ	$33E1
+SL0	equ	$33E2
+SL0W	equ	$33E3
+SLN	equ	$33E4
+SLN1	equ	$33E5
+LCLO	equ	$33E6
+	else
 MASKS	equ	$0500		; X: per row, bit g set = compose group g (224 words)
 RMASK	equ	$05E0		; the row's mask, shifted right per group
 LCN	equ	$05E1		; words sent this frame (mod 8 matters)
@@ -320,6 +336,8 @@ SL0W	equ	$05E3		; SL0 * SLW: its strip's offset
 SLN	equ	$05E4		; slivers the row needs (33: all, with the normal descriptor keys)
 SLN1	equ	$05E5		; SLN - 1
 LCLO	equ	$05E6		; the row's first group
+LCSAVE	equ	$05E7		; row mask saved across the sub-screen composition
+	endif
 	endif
 SLW	equ	10		; words per sliver
 DA	equ	340		; in a layer block
@@ -1034,6 +1052,10 @@ _mg:
 ; ===========================================================================
 ; Cold code.
 ; ===========================================================================
+	if	DR
+DRCOLD	equ	*
+	org	p:$4700
+	endif
 init:
 	andi	#$fb,omr		; DE = 0: X/Y:$0100-$01FF external
 	movep	#1,x:m_pbc		; host port on
@@ -1079,6 +1101,9 @@ _rb:
 	move	a1,x1
 _rv:
 	clr	a
+	if	DR
+	jsr	dr_init
+	endif
 	move	#PT,r0
 	rep	#128
 	move	a,x:(r0)+
@@ -1090,6 +1115,11 @@ _rv:
 	andi	#$fc,mr			; interrupts on
 
 main:	jsr	get
+	if	DR
+	move	#>$31,x0
+	cmp	x0,a
+	jeq	dr_frame
+	endif
 	move	#>4,x0
 	cmp	x0,a
 	jeq	cmd_ping
@@ -1102,6 +1132,14 @@ main:	jsr	get
 	move	#>$21,x0
 	cmp	x0,a
 	jeq	cmd_page24
+	if	(LCB==0)||DR
+	move	#>$22,x0
+	cmp	x0,a
+	jeq	cmd_rawpage
+	move	#>$23,x0
+	cmp	x0,a
+	jeq	cmd_rawplane
+	endif
 	move	#>3,x0
 	cmp	x0,a
 	jeq	cmd_ssion
@@ -1216,6 +1254,84 @@ cmd_page24:
 _p24:
 	jmp	main
 
+	if	(LCB==0)||DR
+; RAWPAGE/RAWPLANE: host header (page, P address), ready reply 1, then
+; 512 raw little-endian VRAM bytes directly via DMA playback, done reply 1.
+; The DSP converts byte order and packs Mode 7, not the host. No request
+; after the last slot: the next playback window must start cleanly.
+cmd_rawpage:
+	clr	a
+	move	a1,y:RAWPACK
+	jmp	raw_header
+cmd_rawplane:
+	move	#>1,a
+	move	a1,y:RAWPACK
+raw_header:
+	jsr	get
+	move	a1,n0
+	if	DR
+	move	a1,x:DRPG
+	clr	a
+	move	a1,x:DRWI
+	endif
+	jsr	get
+	move	a1,r1
+	move	#PT,r0
+	nop
+	move	a1,x:(r0+n0)
+	bset	#13,x:m_crb
+	bset	#4,x:m_pcd
+	move	#>1,a
+	jsr	put
+	do	#255,_raw
+	jsr	getw
+	jsr	raw_convert
+	if	DR
+	jsr	dr_upload_dirty
+	endif
+	movem	a1,p:(r1)+
+_raw:
+_last:	jclr	#m_rdf,x:m_sr,_last
+	movep	x:m_rx,a
+	rep	#8
+	lsr	a
+	jsr	raw_convert
+	if	DR
+	jsr	dr_upload_dirty
+	endif
+	movem	a1,p:(r1)+
+	bclr	#13,x:m_crb
+	move	#>1,a
+	jsr	put
+	if	DR
+	rts
+	else
+	jmp	main
+	endif
+raw_convert:
+	move	a1,b
+	move	#>$ff,x0
+	and	x0,b
+	move	#RAWPACK,r2
+	nop
+	jset	#0,y:(r2),_plane
+	rep	#8
+	lsl	b
+	rep	#8
+	lsr	a
+	move	b1,x0
+	or	x0,a
+	rts
+_plane:
+	rep	#6
+	lsl	a
+	move	#>$3fc000,x0
+	and	x0,a
+	move	b1,x0
+	or	x0,a
+	rts
+	endif
+
 cmd_frame:
 	jsr	get			; words that follow
 	move	a1,x0
@@ -1235,6 +1351,10 @@ _fd:
 	jmp	main
 
 ; ---------------------------------------------------------------------------
+	if	DR
+DRTAIL	equ	*
+	org	p:DRCOLD
+	endif
 render:
 	move	#STREAM,r0
 	move	#SLOT,r1
@@ -1345,6 +1465,18 @@ _m7s:	move	r0,x:M7P
 	move	a,y:(r7)+
 	andi	#$fc,mr
 _row:
+	if	DR
+	jsr	apply
+	move	x:DRSCAN,a
+	tst	a
+	jeq	_dr_draw
+	move	#>$ffff,a
+	move	a1,x:RMASK
+	jsr	lc_range
+	jsr	row
+	jmp	_rk
+_dr_draw:
+	endif
 	if	LCB
 	move	x:ROW,a			; rows without a group to compose are skipped
 	move	#MASKS,r0
@@ -1352,11 +1484,18 @@ _row:
 	nop
 	move	x:(r0+n0),a
 	tst	a
-	jeq	_rk
+	jne	_lcm
+	if	M7K
+	jsr	m7_skip		; entries advance even for rows excluded from this pass
+	endif
+	jmp	_rk
+_lcm:
 	move	a1,x:RMASK
 	jsr	lc_range
 	endif
+	if	DR==0
 	jsr	apply
+	endif
 	jsr	room
 	jsr	row
 	jsr	gate
@@ -1483,6 +1622,9 @@ _seg:	move	x:SEGN,a
 _x:	rts
 
 blank_row:
+	if	DR
+	jmp	dr_blank
+	endif
 	if	LCB
 	move	x:RMASK,a		; the list holds only the groups the row's mask names: eight zero words each
 	clr	b
@@ -1721,6 +1863,9 @@ _x:	move	r0,x:M7P
 ; ---------------------------------------------------------------------------
 ; a1 = VRAM word address -> a1 = its P address. Uses x0, y0, b, r0, n0.
 vaddr:
+	if	DR
+	jmp	dr_vaddr
+	endif
 	move	#>$7fff,x0
 	and	x0,a
 	move	a1,b
@@ -1741,6 +1886,9 @@ vaddr:
 
 ; a1 = PT[CA_PG & 127], CA_PG + 1. Uses x0, b, r0, n0.
 ca_page:
+	if	DR
+	jmp	dr_ca_page
+	endif
 	move	x:CA_PG,a
 	move	#>127,x0
 	and	x0,a
@@ -2352,6 +2500,9 @@ _ov:
 ; One sliver's descriptor and palette planes: L_K -> its strip, L_DI =
 ; the block + its index, L_PX its map x (stepped here).
 desc:
+	if	DR
+	jsr	dr_bg_group
+	endif
 	move	x:L_PX,a
 	lsr	a
 	lsr	a
@@ -2402,6 +2553,9 @@ _w2:	move	x:L_CHR,x0
 	add	x0,a
 	move	#>$7fff,x0
 	and	x0,a
+	if	DR
+	jsr	dr_char_addr
+	else
 	move	a1,x0
 	move	#>$008000,y0
 	mpy	x0,y0,b			; b1 = page
@@ -2411,6 +2565,7 @@ _w2:	move	x:L_CHR,x0
 	and	y0,a			; a1 = offset in the page
 	move	x:(r1+n1),x0		; PT[page]
 	add	x0,a
+	endif
 	move	a1,x1
 	move	x:L_FYE,a
 	move	#>7,x0
@@ -2747,7 +2902,13 @@ _cnt:	move	x:NPASS,a
 	add	x0,a
 	move	a1,x:NPASS
 	jmp	_f
-_fe:	move	#2,m4
+_fe:
+	if	DR
+	move	x:DRSCAN,a
+	tst	a
+	jne	_dr_comp_done
+	endif
+	move	#2,m4
 	clr	a
 	move	a1,x:C_G
 	move	a1,x:C_G20
@@ -2762,6 +2923,9 @@ _fe:	move	#2,m4
 	add	x0,a
 	move	a1,x:LCN
 	endif
+	if	DR
+	jsr	dr_group_header
+	endif
 	jsr	comp_group
 	jsr	gate
 _nog:	move	x:C_G,a
@@ -2774,6 +2938,9 @@ _nog:	move	x:C_G,a
 	move	a1,x:C_G20
 _grp:
 	move	#$ffff,m4
+	if	DR
+_dr_comp_done:
+	endif
 	rts
 
 ; ---------------------------------------------------------------------------
@@ -3101,6 +3268,9 @@ _nf:	move	x:O_TC,x0
 	and	x0,b
 	move	b1,x0
 	add	x0,a
+	if	DR
+	jsr	dr_obj_addr
+	endif
 	move	a1,r2
 	move	#8,n2
 	clr	a
@@ -3597,7 +3767,15 @@ fx_compose:
 	move	a1,x:CMASK
 	move	#>1,x0
 	move	x0,x:SUBMODE
+	if	LCB
+	move	x:RMASK,x0
+	move	x0,x:LCSAVE
+	endif
 	jsr	compose
+	if	LCB
+	move	x:LCSAVE,x0
+	move	x0,x:RMASK
+	endif
 	move	#>$aaaa00,x0		; x + row even
 	move	x:ROW,a
 	jclr	#0,a1,_ev
@@ -3682,4 +3860,7 @@ _lf:	clr	a
 	endif
 	endif
 
+	if	DR
+	include	'retained.inc'
+	endif
 	end

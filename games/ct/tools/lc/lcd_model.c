@@ -1,4 +1,4 @@
-/* Host model of the DSP graphics orchestrator (analysis/list-compositor-dsp-plan.md).
+/* Host model of the DSP graphics orchestrator (analysis/list-compositor-ct.md).
  *
  * What the DSP decides, from what the runtime can tell it (VRAM written, OAM, registers, scroll) and
  * nothing else: which 16-pixel plane groups of the page each frame has to be written, in a scroll ring
@@ -12,13 +12,14 @@
  * The list the walker would get per frame: STORE (ring row, group, 16 pixels) for every group the frame
  * composes and COPY (ring row, group) for every group the other page missed: its last frame's groups.
  *
- * Covered frames: one uniform register state for the whole frame, BG mode 0 or 1 with 8x8 tiles, one
- * OAM, no windows, no mosaic, no forced blank. Others are "slow": the exact renderer draws them, the
+ * Covered frames: BG mode 0 or 1 with 8x8 tiles, including windows, non-ring horizontal-scroll effects
+ * and bottom forced-blank rows. Unsupported frames use the exact renderer, the
  * pages are invalid afterwards and the next covered frame starts cold.
  */
 #define main lc_model_main
 #include "lc_model.c"
 #undef main
+#undef LC_RH
 #include "lc_plan.h"
 
 #define RH LC_RH
@@ -28,6 +29,7 @@
 #define WINW LC_WINW
 
 static uint8_t page[2][N + DUP][16];   /* the two pages: 16 CGRAM indices a group (planar on the Falcon) */
+static LcPlan plan;
 
 typedef struct { int ok; uint8_t F[PPU_H][PPU_W], EL[PPU_H][16], ER[PPU_H][16]; } LFrame;
 
@@ -35,9 +37,9 @@ typedef struct { int ok; uint8_t F[PPU_H][PPU_W], EL[PPU_H][16], ER[PPU_H][16]; 
 static void render_nomath(const Snap *s, int dx, uint8_t *out)
 {
     Snap *t = snap_clone(s);
-    t->io[0x2131 - 0x2000] = 0;
+    if (!plan.color) t->io[0x2131 - 0x2000] = 0;
     for (int i = 0; i < t->nlog; i++)
-        if (t->log[i].reg == 0x2131) t->log[i].value = 0;
+        if (!plan.color && t->log[i].reg == 0x2131) t->log[i].value = 0;
     if (dx) {
         /* sprites move with the picture: x + dx, 9 bits */
         for (int seg = -1; seg < t->noamseg; seg++) {
@@ -101,7 +103,6 @@ static uint32_t window_sum(int p, int S, int dl)
     return sum;
 }
 
-static LcPlan plan;
 static const Snap *dbg_cur, *dbg_prev;
 static Snap *dbg_prev_owner;
 
@@ -194,6 +195,30 @@ static void execute(const LFrame *f, int parity, int *bad)
     }
 }
 
+
+/* Blocks the walker would issue for a plan (the logic of src/smkx_lc.c walk() and copy_groups(): runs of set bits of a row's mask,
+ * rows with the same mask merged into bands). Counts what direct DMA into the page would need: blocks, rows (one strided record
+ * each when the DMA cannot stride), groups. LCD_RUNS=1 prints per frame. */
+typedef struct { long blocks, rows, groups; } RunStat;
+static void count_runs(const uint32_t *mask, RunStat *st)
+{
+    int y = 0;
+    while (y < PPU_H) {
+        uint32_t m = mask[y];
+        if (!m) { y++; continue; }
+        int h = 1;
+        while (y + h < PPU_H && mask[y + h] == m) h++;
+        for (int j = 0; m >> j;) {
+            if (!((m >> j) & 1)) { j++; continue; }
+            int len = 0;
+            while ((m >> (j + len)) & 1) len++;
+            st->blocks++; st->rows += h; st->groups += (long)len * h;
+            j += len;
+        }
+        y += h;
+    }
+}
+
 #ifndef LCD_NO_MAIN                     /* tools/lc/lcd_fuzz.c includes this file for its model */
 int main(int argc, char **argv)
 {
@@ -204,11 +229,15 @@ int main(int argc, char **argv)
     long n;
     const uint8_t *rom = load(argv[1], &n);
     smw_rules = getenv("LC_SMW") != NULL;
-    lc_refuse_math = getenv("LC_REFUSE_MATH") != NULL;     /* frames with colour math are not covered */
+    lc_refuse_math = getenv("LC_REFUSE_MATH") != NULL;
+    lc_split_ring = getenv("LC_SPLIT") != NULL;                 /* HDMA splits keep the ring (lc_plan.c) */     /* frames with colour math are not covered */
     ppu_init();
     static LFrame fr;
     int parity = 0, slow = 0, covered = 0, badframes = 0, totbad = 0, nfull = 0, frames_out = 0;
     long tcomp = 0, tcopy = 0, maxcomp = 0;
+    RunStat tw = {0}, tc = {0};
+    int rframes = 0;
+    long trows = 0;
     if (getenv("LCD_REC")) {
         rec = fopen(getenv("LCD_REC"), "wb");
         fwrite("LCW1", 1, 4, rec);
@@ -251,11 +280,26 @@ int main(int argc, char **argv)
         frames_out++;
         totbad += bad;
         badframes += bad != 0;
+        {
+            uint32_t ma[PPU_H], mb[PPU_H];
+            RunStat w = {0}, c = {0};
+            for (int y = 0; y < PPU_H; y++) { ma[y] = plan.maskA[y]; mb[y] = plan.maskB[y]; }
+            count_runs(ma, &w); count_runs(mb, &w); count_runs(plan.cmask, &c);
+            if (!plan.cold) {
+                rframes++;
+                for (int y = 0; y < PPU_H; y++) trows += (ma[y] | mb[y]) != 0;
+                tw.blocks += w.blocks; tw.rows += w.rows; tw.groups += w.groups;
+                tc.blocks += c.blocks; tc.rows += c.rows; tc.groups += c.groups;
+            }
+            if (getenv("LCD_RUNS"))
+                printf("  runs: walk %ld blocks %ld rows %ld groups; copy %ld blocks %ld rows %ld groups%s\n", w.blocks, w.rows,
+                       w.groups, c.blocks, c.rows, c.groups, plan.cold ? " (cold)" : "");
+        }
         tcomp += plan.ngroups;
         tcopy += plan.ncopies;
         if (plan.ngroups > maxcomp) maxcomp = plan.ngroups;
         if (plan.cold) nfull++;
-        printf("%-12s %5d %5d %5d  %s S %d dl %d wx %d wy %d\n", s->name, plan.ngroups, plan.ncopies, bad, plan.cold ? "cold" : "",
+        printf("%-12s %5d %5d %5d  %s%s S %d dl %d wx %d wy %d\n", s->name, plan.ngroups, plan.ncopies, bad, plan.cold ? "cold" : "", plan.fixed ? (lc_fixed_why == 1 ? " fixed:m7" : lc_fixed_why == 2 ? " fixed:math" : lc_fixed_why == 3 ? " fixed:reg" : lc_fixed_why == 4 ? " fixed:vscroll" : " fixed") : "",
                plan.S, plan.dl, plan.wx, plan.wy);
         if (dbg_prev_owner) free(dbg_prev_owner);
         dbg_prev_owner = s;
@@ -270,6 +314,12 @@ int main(int argc, char **argv)
            " %d frames wrong, %d wrong pixels\n",
            covered, slow, nfull, covered ? tcomp / covered : 0, covered ? tcopy / covered : 0, maxcomp, badframes,
            totbad);
+    if (rframes)
+        printf("rows touched per warm frame: %ld\n", trows / rframes);
+    if (rframes)
+        printf("warm frames %d, mean per frame: walk %ld blocks / %ld rows / %ld groups; copy %ld blocks / %ld rows / %ld groups\n",
+               rframes, tw.blocks / rframes, tw.rows / rframes, tw.groups / rframes, tc.blocks / rframes, tc.rows / rframes,
+               tc.groups / rframes);
     return badframes != 0;
 }
 #endif
