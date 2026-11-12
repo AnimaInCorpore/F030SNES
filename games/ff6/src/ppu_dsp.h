@@ -66,8 +66,13 @@ enum {
 #define DSP_SLOT_CG 0xFF                   /* a TC change: CGRAM index << 16 | BGR555 */
 
 #define DSP_CMD_FRAME 0x10
+#define DSP_CMD_RETAIN 0x31
+#define DSP_RET_SLOTS 72
+#define DSP_RET_STREAM_MAX 512
+#define DSP_CMD_RAWPAGE 0x22             /* page, P address; ready/done 1; 512 raw SSI bytes */
+#define DSP_CMD_RAWPLANE 0x23            /* raw page, DSP packs the Mode 7 plane */
 
-enum { DSP_KERNEL_TILE, DSP_KERNEL_M7, DSP_KERNEL_WIN, DSP_KERNEL_TC, DSP_KERNEL_TC7, DSP_KERNEL_LC, DSP_KERNEL_LCW };
+enum { DSP_KERNEL_TILE, DSP_KERNEL_M7, DSP_KERNEL_WIN, DSP_KERNEL_TC, DSP_KERNEL_TC7, DSP_KERNEL_LC, DSP_KERNEL_LCW, DSP_KERNEL_LC7, DSP_KERNEL_RET };
 
 /* The tile program's VRAM page slots: 45 in P:$1300-$3FFF, 32 in
  * P:$6000-$7FFF, 16 in P:$4700-$56FF; its stream holds 1520 words. */
@@ -83,7 +88,7 @@ static inline uint32_t dsp_tile_slot_p(int k)
                   : 0x4700u + (uint32_t)(k - 77) * 256;
 }
 
-/* The LC build (ppu.asm, LCB=1: the list compositor's group composer, analysis/list-compositor-dsp-plan.md)
+/* The LC build (ppu.asm, LCB=1: the list compositor's group composer, analysis/list-compositor-ffvi.md)
  * composes only the groups a per-row mask names and sends them as list records. Its masks and variables
  * (X:$0500-$05EF) take the end of the stream's room: the stream may hold 1024 words, and all 93 page slots of the tile
  * program stay (games/smw/F030DKC have them in X:$3000-$30FF = P:$7000, which leaves 77). */
@@ -144,8 +149,11 @@ typedef struct {
      * pages are trusted; without it every cached block is compared with
      * VRAM. */
     uint8_t *vdirty;
+    int defer_pages;                      /* DSP discovers dependencies; CPU emits state only */
     int force_win;                        /* input: a window build's stream even when no row needs it (the list compositor's
                                              second render must use the program of the first) */
+    int lc_kind;                         /* input: LC pass, 1 tile rows, 2 Mode 7 rows; 0 whole frame.
+                                             Other rows are forced blank in the stream, not in the game state. */
     int tc;                               /* input: plan for the true-colour
                                              programs (ppu_tc.h) */
     uint8_t fmt[DSP_VPAGES];              /* tc: per page, the conversions read

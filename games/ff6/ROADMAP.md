@@ -172,3 +172,7 @@ Next, in order:
    FF6's own driver; `make test-spc` uses CT's driver on a CT image and
    needs a run against FF6's; then a real S-DSP on the Falcon DSP as in
    F030CT's roadmap, item 6.
+
+## Merged DSP renderer (2026-11-12)
+
+Took games/sciv's renderer and compositor (raw page DMA, LC7, `FF6X_LC_FIXED`, off) and F030SMW's window-edge rule. Over 6000 frames (Hatari v2.6.1-devel (Oct 20 2026), emulated): 1375 → 1481 pictures; page upload time 298932 → 17969 ticks (raw page DMA). The compositor stays off (`FF6X_LC=0`). Details: analysis/porting-notes.md, 2026-11-12.

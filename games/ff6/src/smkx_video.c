@@ -478,7 +478,9 @@ static int lc_likely(void)
 {
     const uint8_t *r = rt_io_start + 0x100;       /* $2100 + n */
     if (r[0x00] & 0x80) return 0;                 /* forced blank at the start */
-    if ((r[0x05] & 7) > 1 || (r[0x05] & 0xF0)) return 0;                 /* modes 2-7, 16x16 tiles */
+    int mode = r[0x05] & 7;
+    if (mode != 0 && mode != 1 && mode != 7) return 0;
+    if (mode != 7 && (r[0x05] & 0xF0)) return 0;
     if ((r[0x06] & 0xF0) && (r[0x06] & 0x0F & r[0x2C])) return 0;        /* mosaic on a visible layer */
     return 1;
 }
@@ -497,7 +499,7 @@ static int lc_try(const PpuInput *in, int sync)
             return -1;
         }
     }
-    if (prog != PROG_LC || (smkx_ppu_loaded() != DSP_KERNEL_LC && smkx_ppu_loaded() != DSP_KERNEL_LCW)) {
+    if (prog != PROG_LC || (smkx_ppu_loaded() != DSP_KERNEL_LC && smkx_ppu_loaded() != DSP_KERNEL_LCW && smkx_ppu_loaded() != DSP_KERNEL_LC7)) {
         wait_dsp();                         /* the DSP's last frame first */
         smkx_render_phase = 3;
         int ok = smkx_lc_boot();

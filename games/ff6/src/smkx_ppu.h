@@ -15,7 +15,9 @@
  * spent planning, uploading and sending. */
 enum { PPU_ST_FRAMES, PPU_ST_UPLOADS, PPU_ST_FALLBACKS, PPU_ST_T_PLAN, PPU_ST_T_UPLOAD,
        PPU_ST_T_SEND, PPU_ST_BAD_SIZE, PPU_ST_BAD_KIND, PPU_ST_SSI, PPU_ST_MATHPAL, PPU_ST_SUB,
-       PPU_ST_BANDED, PPU_ST_SKIPPED, PPU_ST_PARTIAL, PPU_ST_ROWS, PPU_ST_CHK, PPU_ST_CHK_BAD, PPU_ST_CHANGED, PPU_ST_T_PRE, PPU_ST_PRE_LOST, PPU_ST_EARLY, PPU_ST_T_GAP, PPU_ST_T_GAPE, PPU_ST_N };
+       PPU_ST_BANDED, PPU_ST_SKIPPED, PPU_ST_PARTIAL, PPU_ST_ROWS, PPU_ST_CHK, PPU_ST_CHK_BAD, PPU_ST_CHANGED, PPU_ST_T_PRE, PPU_ST_PRE_LOST, PPU_ST_EARLY, PPU_ST_T_GAP, PPU_ST_T_GAPE,
+       PPU_ST_T_WAIT,                       /* time waiting for the DSP (F030SMW's throttle) */
+       PPU_ST_N };
 /* The last frame no program took: pages << 16 | stream words; then its
  * program << 16 | sprite pages ($FF << 16: the plan failed, e.g. mixed
  * Mode 7 and tile rows). Then the frames sent by DMA playback (SSI), those whose colour
@@ -43,11 +45,11 @@ int smkx_ppu_start(const PpuInput *in, uint16_t *screen);
 int smkx_ppu_plan(const PpuInput *in);   /* the program it needs, or -1 */
 int smkx_ppu_stale(void);
 void smkx_ppu_send(uint16_t *screen);
-
 /* The list compositor (src/smkx_lc.c, DSP_KERNEL_LC): sets the planned frame aside as number k (0-3) / takes it back
  * (frames planned before the first is sent); smkx_ppu_send_lc is smkx_ppu_send for the LC build: LCMASK first (one
  * word a row), and the list comes back into list, words words long. */
 int smkx_ppu_plan_lc(const PpuInput *in, int force_win);   /* DSP_KERNEL_LC or DSP_KERNEL_LCW (windows), or -1 */
+int smkx_ppu_plan_lc_kind(const PpuInput *in, int force_win, int kind);
 void smkx_ppu_keep(int k);
 void smkx_ppu_restore(int k);
 void smkx_ppu_send_lc(const uint16_t *mask, uint16_t *list, uint32_t words);

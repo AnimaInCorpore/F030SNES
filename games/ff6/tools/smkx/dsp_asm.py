@@ -28,6 +28,7 @@ error count decides. The image holds P-space words only, below P:$0200
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
@@ -37,7 +38,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 TOOLS = ROOT.parents[2] / "F030Arcade/third_party/asm56k"
-DOSBOX = shutil.which("dosbox-x") or "/opt/homebrew/bin/dosbox-x"
+DOSBOX = (os.environ.get("DOSBOX") or shutil.which("dosbox-x") or shutil.which("dosbox-staging")
+          or shutil.which("dosbox") or "/opt/homebrew/bin/dosbox-x")
 
 
 def assemble(src: Path, prog: bool = False, defines: tuple = ()):
@@ -46,13 +48,20 @@ def assemble(src: Path, prog: bool = False, defines: tuple = ()):
         t = Path(tmp)
         for f in ("ASM56000.EXE", "CLDLOD.EXE", "DOS4GW.EXE", "ioequ.inc"):
             shutil.copy(TOOLS / f, t / f)
+        if src.name.lower() == "ppu.asm":
+            shutil.copy(src.parent / "retained.inc", t / "retained.inc")
         head = "".join(f"{k}\tequ\t{v}\r\n" for k, v in defines)
         (t / f"{name}.ASM").write_bytes(head.encode() + src.read_bytes())
         (t / "B.BAT").write_text(
             f"@ECHO OFF\r\nASM56000.EXE -q -a -b{name}.CLD -l{name}.LST {name}.ASM\r\n"
             f"CLDLOD.EXE {name}.CLD > {name}.LOD\r\nEXIT\r\n")
-        subprocess.run([DOSBOX, "-nopromptfolder", "-nogui", "-nomenu", "-defaultconf", "-silent",
-                        "-c", f"mount c {t}", "-c", "c:", "-c", "B.BAT"],
+        if "dosbox-x" in Path(DOSBOX).name.lower():
+            command = [DOSBOX, "-nopromptfolder", "-nogui", "-nomenu", "-defaultconf", "-silent",
+                       "-c", f"mount c {t}", "-c", "c:", "-c", "B.BAT"]
+        else:                       # DOSBox Staging (F030SCIV's finding): no window, no sound
+            command = [DOSBOX, "--noprimaryconf", "--set", "output=texture", str(t / "B.BAT")]
+        env = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy")
+        subprocess.run(command, env=env,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
         lst = (t / f"{name}.LST").read_text(errors="replace") if (t / f"{name}.LST").exists() else ""
         m = re.search(r"^\s*(\d+)\s+Errors", lst, re.M)
@@ -155,6 +164,17 @@ def main() -> None:
         args = args[2:]
     src, out = Path(args[0]), Path(args[1])
     result, lst = assemble(src, prog, tuple(defines))
+    if prog and src.name.lower() == "ppu.asm":
+        # External P aliases Y below $4000 and X above it. Successful
+        # assembly does not prevent code from overwriting renderer data.
+        for space, addr, words in result:
+            if space != "P":
+                continue
+            retained = dict(defines).get("DR") == "1"
+            limit = 0x5500 if addr >= 0x5300 else 0x4F00 if retained and addr >= 0x4700 else 0x0C00
+            if addr + len(words) > limit:
+                raise SystemExit(f"PPU code P:${addr:04X}-${addr + len(words) - 1:04X} "
+                                 f"overlaps renderer data/cache at P:${limit:04X}")
     out.parent.mkdir(parents=True, exist_ok=True)
     (out.with_suffix(".lst")).write_text(lst)
     if prog:

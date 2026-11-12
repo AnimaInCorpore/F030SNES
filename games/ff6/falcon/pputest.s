@@ -65,6 +65,8 @@ pt_boot:
 	include	"smkx_dspboot.s"
 	section	text,code
 
+	include	"ssi_play.s"
+
 ; XBIOS sound calls ($80 Locksnd ... $8B Devconnect)
 xb	macro
 	move.w	#\1,-(sp)
@@ -89,9 +91,9 @@ sound_claim:
 	clr.w	-(sp)
 	xb	134			; Setmontracks(0)
 	addq.l	#4,sp
-	clr.w	-(sp)
 	move.w	#1,-(sp)
-	xb	137			; Dsptristate(xmit on, recv off)
+	move.w	#1,-(sp)
+	xb	137			; Dsptristate(xmit on, recv on)
 	addq.l	#6,sp
 	clr.w	-(sp)			; handshake
 	move.w	#1,-(sp)		; prescale 1
@@ -99,6 +101,13 @@ sound_claim:
 	move.w	#1,-(sp)		; to DMA record
 	move.w	#1,-(sp)		; from DSP transmit
 	xb	139			; Devconnect
+	lea	12(sp),sp
+	clr.w	-(sp)			; handshake DMA playback -> DSP receive
+	move.w	#1,-(sp)
+	clr.w	-(sp)
+	move.w	#2,-(sp)
+	clr.w	-(sp)
+	xb	139
 	lea	12(sp),sp
 	moveq	#0,d0
 	rts

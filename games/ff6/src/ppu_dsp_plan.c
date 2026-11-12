@@ -81,6 +81,7 @@ static void need_f(DspPlan *p, uint32_t word, int f)
 
 static void need(DspPlan *p, uint32_t word)
 {
+    if (p->defer_pages) return;
     uint32_t pg = (word & 0x7FFF) >> 8;
     if (!p->need[pg]) {
         p->need[pg] = 1;
@@ -618,6 +619,7 @@ static void close_span(Plan *pl, int row)
         }
         pl->hasopt = 1;
     }
+    if (pl->p->defer_pages) return;
     for (int i = 0; i < 4; i++) {
         Layer *l = &pl->layer[i];
         if (!l->on) continue;
@@ -643,6 +645,12 @@ static void plan_row(void *ctx, int row, const PpuRegs *s)
 {
     Plan *pl = (Plan *)ctx;
     close_span(pl, row);
+    if (pl->p->lc_kind && (((s->r[0x05] & 7) == 7 ? 2 : 1) != pl->p->lc_kind)) {
+        PpuRegs blank = *s;
+        blank.r[0x00] |= 0x80;
+        update(pl, row, &blank);
+        return;
+    }
     update(pl, row, s);
 }
 

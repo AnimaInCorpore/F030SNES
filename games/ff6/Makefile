@@ -73,6 +73,7 @@ FF6X_LC_DIAG ?= 0                 # 1: the compositor's job log (SMKX LCLOG line
 FF6X_LC_CHECK ?= 0                # 1: a debug build: every compositor picture is compared with the CPU reference first (implies FF6X_LC_SYNC=1; slow)
 FF6X_LC_ALLPAGES ?= 0             # 1: the planner compares every VRAM page instead of trusting the written-pages flags (a check)
 FF6X_LC_MATH ?= 1                 # 1: frames with colour math are not drawn by the compositor (it leaves colour math out); 0: it draws them without
+FF6X_LC_FIXED ?= 0                 # 1: Mode 7 rows, colour math and HDMA layout splits take the compositor's fixed screen plan (F030SCIV); 0: the exact renderer draws them
 LC_ACTIVE := $(if $(filter 1,$(FF6X_TC)),0,$(FF6X_LC))
 FF6X_HOLD ?= 0                    # 1: at the frame limit write SNAP.BIN and keep the picture up (scripts/lc_shot.py)
 # 1: no SPC700 once the game's driver would start; port writes are echoed
@@ -100,7 +101,7 @@ FF6X_DSP_BIN :=
 endif
 ifeq ($(LC_ACTIVE),1)
 FF6X_LC_OBJ := $(FF6X)/lc_plan.o $(FF6X)/smkx_lc.o
-FF6X_LC_BIN := $(FF6X)/ppulc.bin $(FF6X)/ppulcw.bin
+FF6X_LC_BIN := $(FF6X)/ppulc.bin $(FF6X)/ppulcw.bin $(FF6X)/ppulc7.bin
 endif
 FF6X_C_OBJ := $(FF6X_LC_OBJ) $(FF6X)/snes_ppu.o $(FF6X)/smkx_video.o $(FF6X)/palette.o $(FF6X)/smkx_m7.o \
   $(FF6X)/m7_plan.o $(FF6X)/spc700.o $(FF6X)/smkx_apu.o $(FF6X_DSP_OBJ) $(FF6X)/ppu_dsp_plan.o
@@ -108,7 +109,7 @@ FF6X_C_OBJ := $(FF6X_LC_OBJ) $(FF6X)/snes_ppu.o $(FF6X)/smkx_video.o $(FF6X)/pal
 # C that translated code calls (the APU glue) runs with the VBL enabled; the
 # VBL runs the translated NMI on the interrupted registers, so gcc must not
 # borrow a5 (WRAM) or a6 (the 65816 stack) there (F030SMK's finding).
-$(FF6X_LC_OBJ): FF6X_FIXED := -DLC_PROF -DLC_BLIT_MIN=$(FF6X_LC_BLIT_MIN) -DLC_REFUSE_MATH=$(FF6X_LC_MATH) -DSMKX_LC_SYNC=$(if $(filter 1,$(FF6X_LC_CHECK)),1,$(FF6X_LC_SYNC)) -DSMKX_LC_CHECK=$(FF6X_LC_CHECK) -DSMKX_LC_ALLPAGES=$(FF6X_LC_ALLPAGES) -DSMKX_LC_DIAG=$(FF6X_LC_DIAG) -DSMKX_SNAP_FROM=$(FF6X_SNAP_FROM)
+$(FF6X_LC_OBJ): FF6X_FIXED := -DLC_PROF -DLC_FIXED=$(FF6X_LC_FIXED) -DLC_BLIT_MIN=$(FF6X_LC_BLIT_MIN) -DLC_REFUSE_MATH=$(FF6X_LC_MATH) -DSMKX_LC_SYNC=$(if $(filter 1,$(FF6X_LC_CHECK)),1,$(FF6X_LC_SYNC)) -DSMKX_LC_CHECK=$(FF6X_LC_CHECK) -DSMKX_LC_ALLPAGES=$(FF6X_LC_ALLPAGES) -DSMKX_LC_DIAG=$(FF6X_LC_DIAG) -DSMKX_SNAP_FROM=$(FF6X_SNAP_FROM)
 $(FF6X)/spc700.o $(FF6X)/smkx_apu.o: FF6X_FIXED := -ffixed-a5 -ffixed-a6 -DSMKX_APU_FRAME=$(FF6X_APU_FRAME) -DSMKX_APU_ECHO=$(FF6X_APU_ECHO)
 
 $(FF6X)/%.o: src/%.c src/snes_ppu.h src/palette.h src/smkx_m7.h src/m7_plan.h src/smkx_prof.h src/spc700.h \
@@ -119,7 +120,7 @@ $(FF6X)/%.o: src/%.c src/snes_ppu.h src/palette.h src/smkx_m7.h src/m7_plan.h sr
 FF6X_FLAGS := FRAMES=$(FF6X_FRAMES) RENDER=$(FF6X_RENDER) \
   SNAP_EVERY=$(FF6X_SNAP_EVERY) M7_DSP=$(FF6X_M7_DSP) PROFILE=$(FF6X_PROFILE) \
   PROFILE_FROM=$(FF6X_PROFILE_FROM) PARTIAL_CHECK=$(FF6X_PARTIAL_CHECK) PARTIAL=$(FF6X_PARTIAL) APU_FRAME=$(FF6X_APU_FRAME) APU_ECHO=$(FF6X_APU_ECHO) DIAG=$(FF6X_DIAG) LZ=$(FF6X_LZ) LZ_CHECK=$(FF6X_LZ_CHECK) TC=$(FF6X_TC) \
-  SNAP_FROM=$(FF6X_SNAP_FROM) LC=$(LC_ACTIVE) LC_BLIT_MIN=$(FF6X_LC_BLIT_MIN) LC_MATH=$(FF6X_LC_MATH) LC_SYNC=$(FF6X_LC_SYNC) LC_CHECK=$(FF6X_LC_CHECK) LC_ALLPAGES=$(FF6X_LC_ALLPAGES) LC_DIAG=$(FF6X_LC_DIAG) HOLD=$(FF6X_HOLD)
+  SNAP_FROM=$(FF6X_SNAP_FROM) LC=$(LC_ACTIVE) LC_BLIT_MIN=$(FF6X_LC_BLIT_MIN) LC_MATH=$(FF6X_LC_MATH) LC_FIXED=$(FF6X_LC_FIXED) LC_SYNC=$(FF6X_LC_SYNC) LC_CHECK=$(FF6X_LC_CHECK) LC_ALLPAGES=$(FF6X_LC_ALLPAGES) LC_DIAG=$(FF6X_LC_DIAG) HOLD=$(FF6X_HOLD)
 $(FF6X)/flags.stamp: FORCE | $(FF6X)/sources.txt
 	@test "$$(cat $@ 2>/dev/null)" = "$(FF6X_FLAGS)" || echo "$(FF6X_FLAGS)" > $@
 
@@ -144,7 +145,7 @@ $(FF6X)/info.i: $(FF6X)/sources.txt ../../tools/port_info.py ../../tools/games.p
 	python3 ../../tools/port_info.py ff6 $@ --rom $(FF6X)/ff6.sfc --wait $(INFO_WAIT)
 
 $(FF6X)/FF6X.TOS: $(FF6X)/sources.txt falcon/smkx_rt.s falcon/smkx_rt.i falcon/smkx_info.s $(FF6X)/info.i falcon/ct_lz.s \
-  falcon/smkx_video.s falcon/smkx_lcput.s falcon/smkx_m7dsp.s falcon/smkx_dspboot.s $(FF6X_C_OBJ) $(FF6X)/flags.stamp \
+  falcon/smkx_video.s falcon/smkx_lcput.s falcon/ssi_play.s falcon/smkx_m7dsp.s falcon/smkx_dspboot.s $(FF6X_C_OBJ) $(FF6X)/flags.stamp \
   $(FF6X)/oklab555.bin $(FF6X)/m7c2p.bin $(FF6X)/ppu.bin $(FF6X)/ppu7.bin $(FF6X)/ppuw.bin $(FF6X_LC_BIN) $(FF6X_DSP_BIN) $(FF6X)/input.s
 	$(VASM) -Felf -m68030 -quiet -nowarn=62 -Ifalcon -I$(FF6X) -DSMKX_FRAMES=$(FF6X_FRAMES) \
 	  -DSMKX_RENDER=$(FF6X_RENDER) -DSMKX_SNAP_EVERY=$(FF6X_SNAP_EVERY) -DSMKX_SNAP_FROM=$(FF6X_SNAP_FROM) -DSMKX_LC=$(LC_ACTIVE) -DSMKX_HOLD=$(FF6X_HOLD) \
@@ -195,7 +196,7 @@ PPUTEST_FRAMES_DIR ?= $(FF6X)/pputest/field1.BIN $(FF6X)/pputest/field2.BIN $(FF
 # Without that directory: the snapshots at hand (F*.BIN of a runtime built with FF6X_SNAP_EVERY).
 PPUTEST_FRAMES ?= $(if $(wildcard $(FF6X)/pputest/field1.BIN),$(PPUTEST_FRAMES_DIR),$(sort $(wildcard $(FF6X)/F*.BIN)))
 
-$(FF6X)/ppu.bin: falcon/dsp/ppu.asm tools/smkx/dsp_asm.py
+$(FF6X)/ppu.bin: falcon/dsp/ppu.asm falcon/dsp/retained.inc tools/smkx/dsp_asm.py
 	mkdir -p $(FF6X)
 	python3 -m tools.smkx.dsp_asm --boot --define M7K=0 --define WIN=0 --define LCB=0 $< $@
 
@@ -218,6 +219,11 @@ $(FF6X)/ppulcw.bin: falcon/dsp/ppu.asm tools/smkx/dsp_asm.py
 	mkdir -p $(FF6X)
 	python3 -m tools.smkx.dsp_asm --boot --define M7K=0 --define WIN=1 --define LCB=1 $< $@
 
+# ... and with the Mode 7 kernel (frames with Mode 7 rows, F030SCIV)
+$(FF6X)/ppulc7.bin: falcon/dsp/ppu.asm tools/smkx/dsp_asm.py
+	mkdir -p $(FF6X)
+	python3 -m tools.smkx.dsp_asm --boot --define M7K=1 --define WIN=0 --define LCB=1 $< $@
+
 PPUTEST_RANDOM ?= 32
 
 build/dsp_rand: tools/dsp_rand.c tools/dsp_model.c tools/dsp_model.h src/ppu_dsp_plan.c src/ppu_dsp.h src/m7_plan.c \
@@ -237,7 +243,7 @@ $(FF6X)/t_pputest.o: src/pputest.c src/ppu_dsp.h src/snes_ppu.h src/smkx_prof.h
 	mkdir -p $(FF6X)
 	$(CROSS_CC) $(CROSS_CFLAGS) -c -o $@ $<
 
-$(FF6X)/PPUTEST.TOS: falcon/pputest.s falcon/smkx_dspboot.s $(FF6X)/ppu.bin $(FF6X)/ppu7.bin $(FF6X)/ppuw.bin $(FF6X)/ppu_tests.bin \
+$(FF6X)/PPUTEST.TOS: falcon/pputest.s falcon/ssi_play.s falcon/smkx_dspboot.s $(FF6X)/ppu.bin $(FF6X)/ppu7.bin $(FF6X)/ppuw.bin $(FF6X)/ppu_tests.bin \
   $(FF6X)/t_pputest.o
 	$(VASM) -Felf -m68030 -quiet -nowarn=62 -I$(FF6X) -Ifalcon -o $(FF6X)/pputest.o falcon/pputest.s
 	$(VLINK) -b ataritos -tos-flags 1 -o $@ $(FF6X)/pputest.o $(FF6X)/t_pputest.o
@@ -441,8 +447,13 @@ $(LC)/lcput_test: tools/lc/lcput_test.c src/smkx_lc.c src/lc_plan.c src/lc_plan.
 	mkdir -p $(LC)
 	$(CC) -Isrc -DLC_BLIT_MIN=24 $(CPPFLAGS) $(CFLAGS) -Wno-unused $(LDFLAGS) -o $@ tools/lc/lcput_test.c src/lc_plan.c src/snes_ppu.c -lm
 
-check-lc-put: $(LC)/lcput_test
+$(LC)/lcput_sync: tools/lc/lcput_test.c src/smkx_lc.c src/lc_plan.c src/lc_plan.h src/snes_ppu.c src/snes_ppu.h src/smkx_ppu.h src/ppu_dsp.h | build
+	mkdir -p $(LC)
+	$(CC) -Isrc -DLC_BLIT_MIN=24 -DSMKX_LC_SYNC=1 $(CPPFLAGS) $(CFLAGS) -Wno-unused $(LDFLAGS) -o $@ tools/lc/lcput_test.c src/lc_plan.c src/snes_ppu.c -lm
+
+check-lc-put: $(LC)/lcput_test $(LC)/lcput_sync
 	$(LC)/lcput_test
+	$(LC)/lcput_sync 0
 
 $(LC)/lc_why: tools/lc/lc_why.c tools/lc/lc_model.c src/lc_plan.c src/lc_plan.h src/snes_ppu.c src/snes_ppu.h | build
 	mkdir -p $(LC)
@@ -465,7 +476,7 @@ $(FF6X)/t_lcdtest.o: src/lcdtest.c src/ppu_dsp.h src/smkx_prof.h
 	mkdir -p $(FF6X)
 	$(CROSS_CC) $(CROSS_CFLAGS) -c -o $@ $<
 
-$(FF6X)/LCDTEST.TOS: falcon/lcdtest.s falcon/smkx_dspboot.s $(FF6X)/ppulc.bin $(FF6X)/ppulcw.bin $(FF6X)/lcd_tests.bin $(FF6X)/t_lcdtest.o
+$(FF6X)/LCDTEST.TOS: falcon/lcdtest.s falcon/smkx_dspboot.s $(FF6X)/ppulc.bin $(FF6X)/ppulcw.bin $(FF6X)/ppulc7.bin $(FF6X)/lcd_tests.bin $(FF6X)/t_lcdtest.o
 	$(VASM) -Felf -m68030 -quiet -nowarn=62 -I$(FF6X) -Ifalcon -o $(FF6X)/lcdtest.o falcon/lcdtest.s
 	$(VLINK) -b ataritos -tos-flags 1 -o $@ $(FF6X)/lcdtest.o $(FF6X)/t_lcdtest.o
 

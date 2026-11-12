@@ -1,4 +1,4 @@
-/* The list compositor on the Falcon (analysis/list-compositor-dsp-plan.md).
+/* The list compositor on the Falcon (analysis/list-compositor-ffvi.md).
  *
  * Two pages, each a scroll ring of LC_N groups (plus LC_DUP mirrored behind it); the Videl shows a window of
  * one of them (start group, HSCROLL, line offset). Each frame lc_plan() decides which groups to compose; the
@@ -36,7 +36,7 @@ enum { J_FREE, J_PLANNED, J_DSP1, J_DSP2, J_DONE, J_BLIT };
 enum { K_DSP, K_COPY, K_WINDOW };
 
 #ifndef SMKX_LC_DIAG
-#define SMKX_LC_DIAG 0          /* 1: the job log (SMKX LCLOG), list and copy checks (statistics 16-18); CTX_LC_DIAG=1 */
+#define SMKX_LC_DIAG 0          /* 1: the job log (SMKX LCLOG), list and copy checks (statistics 16-18); FF6X_LC_DIAG=1 */
 #endif
 extern uint32_t rt_frames;
 extern void rt_cprint(const char *text);
@@ -82,6 +82,8 @@ typedef struct {
     LcPlan plan;
     int stage, kind, parity;
     int kernel;                         /* the DSP program: DSP_KERNEL_LC, or DSP_KERNEL_LCW for frames with windows */
+    int kernel_b;                       /* fixed mixed frame: second pass uses LC7 */
+    uint16_t mask_a[PPU_H];
     int na, nb;                         /* groups of the two renders */
     uint32_t words_a, words_b;
     uint16_t mask_b[PPU_H];
@@ -104,7 +106,7 @@ static int depth = SMKX_LC_SYNC ? 1 : NJOB;   /* jobs queued at most: 1 while a 
 
 void smkx_lc_set_depth(int d)
 {
-    depth = d < 1 ? 1 : d > NJOB ? NJOB : d;
+    depth = SMKX_LC_SYNC ? 1 : d < 1 ? 1 : d > NJOB ? NJOB : d;
 }
 
 static Job jobs[NJOB];
@@ -458,6 +460,11 @@ int smkx_lc_boot(void)
 }
 
 /* The frame's inputs as they are now, in private arrays (the VRAM stays the live one). */
+/* SMKX_LC_WRAM_SNAP=0: no private WRAM copy (F030SMW2: its jobs are short, the 128 KiB copy cost a third of its compositor
+ * pictures in the intro, and its HDMA tables may be in the SuperFX's RAM, which the copy does not cover). */
+#ifndef SMKX_LC_WRAM_SNAP
+#define SMKX_LC_WRAM_SNAP 1
+#endif
 /* The planner reads the HDMA tables (a scroll or window effect per line) from WRAM, and the game goes on writing them while a
  * plan takes tens of frames: lc_plan reads one version of the tables, the DSP plans of the same job later ones, and the groups
  * the DSP composes are then not those the planner chose (found in the game: bands of a few rows that stayed wrong, in every picture
@@ -496,7 +503,7 @@ static int snapshot(const PpuInput *in, PpuInput *out)
     }
     copy_bytes(log_snap, in->log, (unsigned)in->nlog * sizeof(PpuWrite));
     out->log = log_snap;
-    if (in->ctx && in->abus == ppu_abus_hirom) {
+    if (SMKX_LC_WRAM_SNAP && in->ctx && in->abus == ppu_abus_hirom) {
         const PpuBus *b = (const PpuBus *)in->ctx;
         smkx_lc_cpu(wram_snap, b->wram, 512, 32, 256);        /* 256 rows of 512 bytes */
         bus_snap = *b;
@@ -556,8 +563,8 @@ static void issue(Job *j)
     uint32_t t0 = prof_now();
     uint8_t *pg = page[j->parity];
     if (j->kind == K_DSP) {
-        if (j->na) walk(j->list[0], pg, j->plan.S, 0, j->plan.maskA);
-        if (j->nb) walk(j->list[1], pg, j->plan.S, 16, j->mask_b);
+        if (j->na) walk(j->list[0], pg, j->plan.S, 0, j->mask_a);
+        if (j->nb) walk(j->list[1], pg, j->plan.S, j->plan.fixed ? 0 : 16, j->mask_b);
     }
     uint32_t t1 = prof_now();
     if (j->kind != K_WINDOW) copy_groups(&j->plan, pg, page[j->parity ^ 1]);
@@ -571,12 +578,13 @@ static void issue(Job *j)
 }
 
 #if SMKX_LC_CHECK
-/* SMKX_LC_CHECK (CTX_LC_CHECK=1, with SMKX_LC_SYNC): before a picture goes up, the page window is compared with the CPU reference of
+/* SMKX_LC_CHECK (FF6X_LC_CHECK=1, with SMKX_LC_SYNC): before a picture goes up, the page window is compared with the CPU reference of
  * the frame's inputs (colour math left out, as the compositor leaves it): the first differing jobs are reported with their plan.
  * One job at a time, so that the inputs (the planner's snapshot arrays) are still those of the job. Slow: seconds a picture. */
 extern void rt_cprint(const char *text);
 extern void rt_cprint_hex(uint32_t value);
 static PpuInput chk_in;
+static uint8_t chk_vram[65536] __attribute__((aligned(16)));
 static uint8_t chk_chunky[PPU_W * PPU_H], chk_ident[256];
 static uint16_t chk_ref[PPU_W * PPU_H / 2], chk_win[PPU_W * PPU_H / 2];
 static uint32_t chk_hist[256];
@@ -604,22 +612,30 @@ static void lc_check(const Job *j, int p, int S, int dl)
     ci.map = chk_ident;
     ci.hist = chk_hist;
     ci.m7sink = 0;
-    io_snap[0x131] = 0;
-    ppu_replay_nocg = 1;
+    if (!j->plan.color) io_snap[0x131] = 0;
+    ppu_replay_nocg = !j->plan.color;
     ppu_render(&ci, chk_chunky);
     ppu_replay_nocg = 0;
     ppu_planar8(chk_chunky, chk_ref);
-    int nd = 0, fy = -1, fg = -1;
+    int nd = 0, fy = -1, fg = -1, nband[3] = {0, 0, 0};
     for (int y = 0; y < PPU_H; y++)
         for (int g = 0; g < 16; g++) {
             int d = 0;
             for (int b = 0; b < 8; b++) d |= chk_win[(y * 16 + g) * 8 + b] != chk_ref[(y * 16 + g) * 8 + b];
-            if (d) { nd++; if (fy < 0) { fy = y; fg = g; } }
+            if (d) { nd++; nband[y < 31 ? 0 : y < 191 ? 1 : 2]++; if (fy < 0) { fy = y; fg = g; } }
         }
+    smkx_lc_stat[20]++;                                         /* pictures checked */
+    if (nd) smkx_lc_stat[21]++;                                 /* ... of them wrong */
     if (!nd || chk_reports >= 40) return;
     chk_reports++;
     rt_cprint("LCCHK groups wrong ");
     rt_cprint_hex((uint32_t)nd);
+    rt_cprint(" in rows 0-30 / 31-190 / 191-223: ");
+    rt_cprint_hex((uint32_t)nband[0]);
+    rt_cprint(" ");
+    rt_cprint_hex((uint32_t)nband[1]);
+    rt_cprint(" ");
+    rt_cprint_hex((uint32_t)nband[2]);
     rt_cprint(" first row ");
     rt_cprint_hex((uint32_t)fy);
     rt_cprint(" group ");
@@ -648,6 +664,15 @@ static void lc_check(const Job *j, int p, int S, int dl)
     rt_cprint_hex(j->plan.cmask[fy]);
     rt_cprint("\n");
 }
+#endif
+
+/* The brightness a picture shows with: INIDISP at the frame's start; with SMKX_LC_INIDISP the port's smkx_inidisp()
+ * (F030SMW2: a frame that starts blank and unblanks in its IRQs, src/smkx_video.c). */
+#if SMKX_LC_INIDISP
+extern uint8_t smkx_inidisp(const PpuInput *in);
+#define lc_inidisp(in) smkx_inidisp(in)
+#else
+#define lc_inidisp(in) ((in)->io[0x100])
 #endif
 
 static void finish(Job *j)
@@ -683,6 +708,12 @@ static int pump(void)
             progress = 1;
             sent_scan(j->stage == J_DSP1 ? j->list[0] : j->list[1], j->stage == J_DSP1 ? j->words_a : j->words_b);
             if (j->stage == J_DSP1 && j->nb) {
+                if (smkx_ppu_loaded() != j->kernel_b && !smkx_ppu_boot(j->kernel_b)) {
+                    ready = 0;
+                    head = nq = 0;
+                    lc_plan_reset();
+                    return 0;
+                }
                 smkx_ppu_restore((int)(j - jobs) * 2 + 1);          /* the second render, planned with the first */
                 sent_fill(j->list[1], j->words_b);
                 smkx_ppu_send_lc(j->mask_b, j->list[1], j->words_b);
@@ -698,7 +729,8 @@ static int pump(void)
                 Job *j = job_at(i);
                 if (j->stage != J_PLANNED || j->kind != K_DSP) continue;
                 int idx = (int)(j - jobs);
-                if (smkx_ppu_loaded() != j->kernel && !smkx_ppu_boot(j->kernel)) {
+                int kernel = j->na ? j->kernel : j->kernel_b;
+                if (smkx_ppu_loaded() != kernel && !smkx_ppu_boot(kernel)) {
                     ready = 0;                          /* no answer from the DSP: the compositor stops (the jobs are dropped) */
                     for (int k = 0; k < NJOB; k++) jobs[k].stage = J_FREE;
                     head = nq = 0;
@@ -708,7 +740,7 @@ static int pump(void)
                 if (j->na) {
                     smkx_ppu_restore(idx * 2);
                     sent_fill(j->list[0], j->words_a);
-                    smkx_ppu_send_lc(j->plan.maskA, j->list[0], j->words_a);
+                    smkx_ppu_send_lc(j->mask_a, j->list[0], j->words_a);
                     j->stage = J_DSP1;
                 } else {
                     smkx_ppu_restore(idx * 2 + 1);
@@ -757,6 +789,11 @@ static int plan_job(const PpuInput *live)
     uint32_t t0 = prof_now();
 #if SMKX_LC_CHECK
     chk_in = in;
+    /* A one-job queue still spans runtime frames: rt_vram_sync may update
+     * its live render copy while the DSP draws the already uploaded pages.
+     * Compare against the VRAM that was actually planned, not later HUD tiles. */
+    copy_bytes(chk_vram, in.vram, sizeof chk_vram);
+    chk_in.vram = chk_vram;
 #endif
     int rc = lc_plan(&in, &j->plan, SMKX_LC_ALLPAGES ? 0 : rt_plan_dirty);
    /* (ALLPAGES: compare every page, as the host model does) */
@@ -767,7 +804,7 @@ static int plan_job(const PpuInput *live)
         smkx_lc_blank = 1;
         if (!have_last || (last_inidisp & 0x80)) return 0;
         copy_bytes(j->cgram, in.cgram, 512);
-        j->inidisp = in.io[0x100];
+        j->inidisp = lc_inidisp(&in);
         j->plan.S = last_S;
         j->plan.dl = last_dl;
         j->na = j->nb = 0;
@@ -790,11 +827,19 @@ static int plan_job(const PpuInput *live)
     smkx_lc_stat[3] += (uint32_t)j->plan.ngroups;
     smkx_lc_stat[4] += (uint32_t)j->plan.ncopies;
     copy_bytes(j->cgram, in.cgram, 512);
-    j->inidisp = in.io[0x100];
+    j->inidisp = lc_inidisp(&in);
     int pal_changed = !have_last || j->inidisp != last_inidisp;
     for (int i = 0; i < 512; i++) if (j->cgram[i] != last_cgram[i]) { pal_changed = 1; break; }
-    j->na = count_groups(j->plan.maskA);
-    j->nb = count_groups(j->plan.maskB);
+    for (int y = 0; y < PPU_H; y++) {
+        j->mask_a[y] = j->plan.maskA[y];
+        j->mask_b[y] = j->plan.maskB[y];
+        if (j->plan.fixed) {
+            j->mask_a[y] = j->plan.rowkind[y] == 2 ? 0 : j->plan.maskA[y];
+            j->mask_b[y] = j->plan.rowkind[y] == 2 ? j->plan.maskA[y] : 0;
+        }
+    }
+    j->na = count_groups(j->mask_a);
+    j->nb = count_groups(j->mask_b);
     j->stage = J_PLANNED;
     if (j->na + j->nb == 0) {
         if (j->plan.ncopies == 0) {
@@ -811,30 +856,31 @@ static int plan_job(const PpuInput *live)
         j->kind = K_DSP;
         j->parity = next_parity;
         /* colour math is left out (the compositor has no sub screen): CGADSUB reads 0 while the DSP plans the frame */
-        io_snap[0x131] = 0;
+        if (!j->plan.color) io_snap[0x131] = 0;
         PpuInput ia, ib;
         int idx = (int)(j - jobs);
-        ppu_replay_nocg = 1;            /* the compositor draws indices: HDMA gradients on CGRAM cost nothing */
+        ppu_replay_nocg = !j->plan.color;
         int ka = -1, kb = -1;
         if (j->na) {
             shifted(&in, j->plan.dl, 0, &ia);
             ppu_replay_dx = j->plan.dl;
-            ka = smkx_ppu_plan_lc(&ia, 0);
+            ka = smkx_ppu_plan_lc_kind(&ia, 0, j->plan.fixed ? 1 : 0);
             ppu_replay_dx = 0;
             if (ka < 0) { ppu_replay_nocg = 0; lc_fail(); return -1; }
             smkx_ppu_keep(idx * 2);
         }
         if (j->nb) {
-            shifted(&in, j->plan.dl - 256, 1, &ib);
-            ppu_replay_dx = j->plan.dl - 256;
-            kb = smkx_ppu_plan_lc(&ib, 0);
+            int shift = j->plan.fixed ? 0 : j->plan.dl - 256;
+            shifted(&in, shift, 1, &ib);
+            ppu_replay_dx = shift;
+            kb = smkx_ppu_plan_lc_kind(&ib, 0, j->plan.fixed ? 2 : 0);
             ppu_replay_dx = 0;
             if (kb < 0) { ppu_replay_nocg = 0; lc_fail(); return -1; }
             smkx_ppu_keep(idx * 2 + 1);
         }
         /* windows: both renders of a frame run on one program, so the one that did not need the window build is planned again for it */
         j->kernel = ka >= 0 ? ka : kb;
-        if (ka >= 0 && kb >= 0 && ka != kb) {
+        if (!j->plan.fixed && ka >= 0 && kb >= 0 && ka != kb) {
             j->kernel = DSP_KERNEL_LCW;
             int k2 = -1;
             if (ka == DSP_KERNEL_LC) {
@@ -850,10 +896,10 @@ static int plan_job(const PpuInput *live)
             }
             if (k2 != DSP_KERNEL_LCW) { ppu_replay_nocg = 0; lc_fail(); return -1; }
         }
+        j->kernel_b = j->plan.fixed ? kb : j->kernel;
         ppu_replay_nocg = 0;
         j->words_a = list_words(j->na);
         j->words_b = list_words(j->nb);
-        for (int y = 0; y < PPU_H; y++) j->mask_b[y] = j->plan.maskB[y];
         next_parity ^= 1;
     }
     last_S = j->plan.S;

@@ -3,8 +3,8 @@
  *   lc_why rom.sfc SNAP.BIN...
  *
  * One line a snapshot, planned cold from its inputs alone: rc 0 covered, 1 forced blank only (skipped), -1 not covered
- * with the reasons as bits (1 no layer, 2 per-line changes, 4 windows, 8 mosaic, 10 forced blank, 20 mode, 40 16x16
- * tiles, 80 OAM segments, 100 ring layer with per-row scroll). */
+ * with the reasons as hex bits (1 no frame, 2 per-line changes, 8 mosaic, 10 forced blank, 20 mode, 40 16x16
+ * tiles, 80 OAM segments, 100 ring layer with per-row scroll, 200 colour math, 400 mid-frame CGRAM). Windows are covered. */
 #define main lc_model_main
 #include "lc_model.c"
 #undef main

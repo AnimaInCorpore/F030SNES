@@ -55,6 +55,10 @@ File and symbol names keep their `smkx` origin so fixes move between the
 ports; `analysis/translator.md` is F030SMK's design document and
 `analysis/porting-notes.md` collects what the other ports found.
 
+The DSP renderer and the list compositor are the copy the SNES ports share (games/sciv is the reference;
+analysis/porting-notes.md, 2026-11-12). `FF6X_LC_FIXED=1` gives the compositor games/sciv's fixed screen plan (Mode 7 rows, colour math
+and HDMA layout splits); 0 by default.
+
 ## Build
 
 ```sh
