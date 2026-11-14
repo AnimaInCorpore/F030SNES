@@ -14,7 +14,7 @@ Everything here counts what the picture contains; no timing is involved.
   With a third argument it also draws the frame in SNES colours.
 - The snapshots come from the reference interpreter, not from Hatari:
   `tools/ref65816.c` writes SNAP.BIN files (`REF_SNAP_EVERY`,
-  `REF_SNAP_DIR`) and plays scripted input (`REF_INPUT`, as
+  `REF_SNAP_DIR`, from frame `REF_SNAP_FROM` on) and plays scripted input (`REF_INPUT`, as
   `SMKX_INPUT`; the upper 16 bits drive pad 2). Its renderer inputs equal
   the Falcon's: at the same game frame VRAM, CGRAM, OAM, the latched
   scroll and Mode 7 values, the IRQ log and the OAM segments are

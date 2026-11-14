@@ -233,6 +233,11 @@ build/race_census: tools/race_census.c src/snes_ppu.c src/snes_ppu.h src/ppu_int
   src/ppu_fast.c src/ppu_fast.h src/palette.c src/palette.h | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tools/race_census.c src/snes_ppu.c src/ppu_fast.c src/palette.c
 
+# What changes between consecutive race frames, per region and 16-pixel group (tools/m7_retain_audit.c).
+build/m7_retain_audit: tools/m7_retain_audit.c src/snes_ppu.c src/snes_ppu.h src/ppu_internal.h \
+  src/ppu_fast.c src/ppu_fast.h src/palette.c src/palette.h | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tools/m7_retain_audit.c src/snes_ppu.c src/ppu_fast.c src/palette.c
+
 check-snap: build/ppu_snap $(SMKX)/oklab555.bin
 	build/ppu_snap $(SMKX)/SNAP.BIN $(SMKX)/smk.sfc $(SMKX)/oklab555.bin
 

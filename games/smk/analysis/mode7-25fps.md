@@ -235,3 +235,100 @@ On this workstation the compile additionally uses
 `-isysroot /Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk`, as the
 Makefile does for its host tools. `src/renderer.c` remains unchanged as
 the byte-format reference.
+
+## What changes between race pictures, and the race's 68030 budget (2026-11-14)
+
+Two measurements before a race program (ROADMAP 2g): its own DSP program
+for the two race layouts of `race-census.md`, entered on frames that fit
+one of them, the general path for everything else (as the list
+compositor takes the menus). Proposed parts: the fused Mode 7 path and
+sprites per OAM segment (above), output overlapped at 32 MHz, the matrix
+tables sent as they sit in WRAM instead of the 68030's per-line replay,
+and the parts of the picture that do not change kept.
+
+### What changes, frame to frame
+
+`tools/m7_retain_audit.c` (`make build/m7_retain_audit`) renders
+consecutive snapshots with the reference frame loop, once as they are and
+once with OBJ taken out of TM, and counts per region the 16-pixel groups
+whose shown colour (BGR555, forced blank apart) differs from the frame
+before and from the one two frames before (what a double-buffered screen
+holds). It also runs `palette_update` over the frames as the runtime
+would and counts the map rows' groups whose four-plane content (CGRAM
+index -> slot) differs from two pictures before, slot remaps included.
+
+Input: the census's one-player GP (50cc, Mushroom Cup, Mario Circuit 1;
+`scripts/race_census_runs.py` `gp1`, B held from frame 1765, nobody
+steers), frames 2400-3000 on the reference interpreter, every frame
+(`REF_SNAP_FROM`, new in `tools/ref65816.c`; the race runs from frame 1306):
+
+```sh
+make build/ref65816 build/m7_retain_audit
+REF_INPUT="300:8000,306:0,350:800,356:0,400:8000,406:0,500:8000,506:0,600:8000,606:0,700:8000,706:0,801:8000,807:0,901:8000,907:0,1265:8000,1271:0,1765:8000" \
+  REF_SNAP_EVERY=1 REF_SNAP_FROM=2400 REF_SNAP_DIR=build/retain \
+  build/ref65816 build/smkx/smk.sfc assets/dsp1.bin 3000
+build/m7_retain_audit build/smkx/smk.sfc build/smkx/oklab555.bin build/retain/F*.BIN
+```
+
+All 601 frames have the one-player layout. Groups changed, mean / max:
+
+| Region (groups) | against the frame before | without sprites | against two frames before | without sprites |
+| --- | ---: | ---: | ---: | ---: |
+| sky 0-22 (368) | 5.6 / 29 | 5.6 / 29 | 11.2 / 29 | 11.2 / 29 |
+| track 23-106 (1,344) | 1,194 / 1,341 | 1,182 / 1,343 | 1,186 / 1,341 | 1,182 / 1,343 |
+| map 114-218 (1,680) | 149 / 315 | **0 / 0** | 226 / 355 | **0 / 0** |
+
+- **The map view's background did not change in any of the 600 pairs**,
+  and neither did its rows' Mode 7 registers (matrix, centre, scroll,
+  M7SEL). Only its sprites (the racers' markers) change it: 13.4% of its
+  groups per picture against two pictures before, 21.1% at most.
+- **The adaptive palette keeps it that way.** It changed in 580 of 581
+  pictures, but it is seeded from the previous palette with slots kept:
+  slot remaps alone added 2.4 groups a picture to the map's redraw (12 at
+  most); 227 groups to redraw against 228 from CGRAM index changes alone.
+  With a picture every second frame: 273 / 354 groups, remaps 1.8 / 9.
+- The track changes almost everywhere (88% of its groups) and gains
+  nothing from keeping pixels. The sky barely moves here because nobody
+  steers; in turns its scroll changes every row.
+
+So a one-player picture would draw the track (about 1,190 groups), the
+sky when it scrolls (up to 368) and about 226 of the map's 1,680 groups:
+1,420-1,780 of the 3,392 drawn groups on average, about 2,060 at worst
+here, 42-61% of today's work and output bytes. The kept groups' samples
+must stay in the histogram (the DSP keeps the map's counts from its last
+full draw and corrects them for the groups it redraws). A full redraw is
+needed when the map's VRAM pages, CGRAM entries or registers change, and
+for the first picture of the race. Two players have no unchanged region:
+two perspective views.
+
+Not covered: other courses (Koopa Beach animates 6 CGRAM entries, which
+recolour the map wherever those entries show), steering, items, the rear
+view, 100/150cc, the start and the finish.
+
+### The race's 68030 budget
+
+The 16-colour program with the same input in the patched Hatari (`make
+smkx SMKX_DIAG=0 SMKX_SNAP_EVERY=0 SMKX_FRAMES=3100 SMKX_INPUT="<the
+REF_INPUT above>"`, `scripts/run_smkx.py --fast --tag race1p`,
+`scripts/smkx_game_time.py build/smkx/race1p-stderr.log`), race frames
+1350-3100. Emulated time, patched Hatari `v2.6.1-devel (Oct 20 2026)`,
+`4be28430`, binary SHA-256
+`c2b0b334200b47f8f6a952a7e821939fca9eb9afc70531ae2b1fe80cc486e3bc`:
+
+| | ms |
+| --- | ---: |
+| game code per frame: main loop / NMI / IRQs | 29.53 / 2.73 / 2.92 |
+| game code per frame, all | **35.18** (at most 28.4 frames a second with no rendering) |
+| renderer's 68030 work per picture: palette / samples / uploads / stream | 26.0 / 0.4 / 2.9 / 21.4 |
+| renderer's 68030 work per picture, all | **53.9** |
+| live | 23.6 frames and 2.59 pictures a second (386 ms apart) |
+
+The game code was 37.6 ms a frame in September (`translator.md`, "Game
+code towards 50 fps", demo race). For 25 pictures a second with one
+picture per game frame, game code and the renderer's 68030 work together
+must fit 40 ms: with the game at 35 ms that leaves about 5 ms, against
+54 now. The race program can take out most of the stream (21.4 ms) and an
+explicit palette policy most of the palette (26.0 ms), but uploads and
+what remains still need room: the game code has to get faster as well,
+by the translator, not the renderer. The DSP side is the other half
+(above): about 35 ms per picture with output overlapped.

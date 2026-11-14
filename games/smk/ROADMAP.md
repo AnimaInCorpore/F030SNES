@@ -97,6 +97,16 @@ render profile, see analysis/translator.md "Render profile"):
       HDMA loops, a cheaper palette update, and no idle gap between DSP
       frames. Gates: pixel-only output near 30 ms (32 MHz route), then a
       race frame on the DSP below 80, 50 and 40 ms, byte-exact throughout.
+   g. A race program for 25 pictures a second (proposed 2026-11-14,
+      [analysis/mode7-25fps.md](analysis/mode7-25fps.md), "What changes
+      between race pictures"): its own DSP program for the two race
+      layouts, the fused Mode 7 path, sprites per OAM segment, output
+      overlapped, the matrix tables sent as they are. Measured first: the
+      one-player map view's background does not change in 600 race frames
+      (only its sprites: 13% of its groups a picture, double-buffered), so
+      it can be kept; and the race's game code (35.2 ms a frame) allows 28
+      frames a second before any rendering, so 25 pictures a second also
+      need faster game code, not only the renderer.
 3. SSI: 256x224 at 4 planes is 28,672 bytes a frame: 36.45 ms at the
    ideal 1 MB/s-class rate of the current 25.175 MHz clock, 28.67 ms at
    32 MHz. With the 8 sample words per line (32,256 bytes, 41.0 ms) the

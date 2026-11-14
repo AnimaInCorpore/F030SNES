@@ -5020,3 +5020,28 @@ DSP); its tile world (`src/tile/`, `ppu_tile.asm`) is an older CT copy and was n
 
 Status here: see the port's own entry in ROADMAP.md (2026-11-12). To take a later change of the reference: diff
 games/sciv's files above against this port's, with the names and the bus as here.
+
+## From games/smk, 2026-11-14: what changes between race pictures (kept regions), the palette's slot stability, REF_SNAP_FROM
+
+Found in games/smk while checking whether parts of the race picture can be kept instead of redrawn (details:
+games/smk `analysis/mode7-25fps.md`, "What changes between race pictures, and the race's 68030 budget").
+
+- **Method** (`tools/m7_retain_audit.c`, host): render consecutive reference snapshots twice with the reference
+  frame loop, once as they are and once with OBJ cleared in TM, and count per screen region the 16-pixel groups
+  whose shown colour differs from the frame before and from the one two frames before (what a double-buffered
+  screen holds). The second render separates background change from sprite change. Then run `palette_update`
+  over the same frames and compare four-plane slot images two pictures apart, so palette remaps count too.
+- **SMK's one-player race:** the map view (rows 114-218, 47% of the picture) has a background that did not change
+  in 600 consecutive race frames; only its sprites did (13.4% of its groups per picture, 21.1% at most). The
+  track changes in 88% of its groups every frame.
+- **The adaptive palette is stable enough for kept pixels:** `palette_update` changed the palette in 580 of 581
+  pictures, but because it is seeded from the previous palette with slots kept, slot remaps alone added 2.4
+  groups per picture (12 at most) to the kept region's redraw. Kept four-plane pixels need not be redrawn on
+  every palette change, but the kept groups' samples must stay in the histogram.
+- **`REF_SNAP_FROM`** (snapshots from that frame on) is now in games/smk's `tools/ref65816.c` too, with the
+  name games/smas already used.
+- Also measured there: SMK's race game code is 35.2 ms a frame (at most 28.4 frames a second before any
+  rendering; emulated, patched Hatari `4be28430`), so a picture rate target needs the game-code budget beside
+  the renderer's.
+
+Status here: nothing to take over; this port has no reference interpreter.

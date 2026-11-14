@@ -838,10 +838,11 @@ static int alu_col(uint8_t op)
 /* ---- one instruction ----------------------------------------------------------- */
 /* REF_CALLS_FROM=frame: print every JSR/JSL/RTS/RTL from that frame on, with S. */
 static long calls_from = -1;
-/* REF_SNAP_EVERY=n (REF_SNAP_DIR, default .): a snapshot every nth frame;
+/* REF_SNAP_EVERY=n (REF_SNAP_DIR, default .): a snapshot every nth frame,
+ * from frame REF_SNAP_FROM on (default 0);
  * REF_INPUT="FRAME:PAD,..." as SMKX_INPUT (tools/smkx/input_script.py); PAD's
  * upper 16 bits drive pad 2 ($421A), which the runtime does not have. */
-static long snap_every;
+static long snap_every, snap_from;
 static const char *snap_dir = ".";
 static struct { long frame; uint32_t pad; } input[256];
 static int ninput, input_at;
@@ -1186,6 +1187,7 @@ int main(int argc, char **argv)
     if (getenv("REF_WATCH_FROM")) watch_from = strtol(getenv("REF_WATCH_FROM"), NULL, 0);
     if (getenv("REF_SNAP_EVERY")) snap_every = strtol(getenv("REF_SNAP_EVERY"), NULL, 0);
     if (getenv("REF_SNAP_DIR")) snap_dir = getenv("REF_SNAP_DIR");
+    if (getenv("REF_SNAP_FROM")) snap_from = strtol(getenv("REF_SNAP_FROM"), NULL, 0);
     for (const char *q = getenv("REF_INPUT"); q && *q && ninput < 256;) {
         char *end;
         input[ninput].frame = strtol(q, &end, 10);
@@ -1242,7 +1244,7 @@ int main(int argc, char **argv)
                 printf("vstat %ld state %02X bytes %lu pages %d xlanes %d\n", fr, wram[0x36], vbytes_w, np, nx);
                 vbytes_w = 0;
             }
-            if (snap_every && fr % snap_every == 0)
+            if (snap_every && fr >= snap_from && fr % snap_every == 0)
                 write_snapshot(snap_dir, fr);
             if (nmis == frames - 1 && argc > 4)
                 break;                         /* dump at this checkpoint */
