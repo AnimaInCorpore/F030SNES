@@ -332,3 +332,83 @@ explicit palette policy most of the palette (26.0 ms), but uploads and
 what remains still need room: the game code has to get faster as well,
 by the translator, not the renderer. The DSP side is the other half
 (above): about 35 ms per picture with output overlapped.
+
+### The race's sprites by Blitter, counted (2026-11-14)
+
+The idea: the DSP composes the picture without sprites and records it as
+now; the 68030 then has the Blitter draw the sprites over it from a work
+list, as F030Arcade's R-Type does (`games/rtype/PROGRESS.md`, "Blitter work
+for the sprites"; `PORTING.md`, "Falcon rendering rules"). The DSP's
+sprite share is large: in the 1P picture about 31 ms of the region sums
+above (sprite list, slivers, decode, clearing), plus their part of the
+VRAM helpers and of the winner selection; 22 ms in 2P.
+
+`tools/race_blit_audit.c` (`make build/race_blit_audit`) counts, it does
+not draw. It takes each drawn row's OAM segment from the reference frame
+loop, the entries in range by `ppu_obj_line`'s rules (OBSEL sizes, 32
+entries and 34 slivers a line), and their opaque pixels, checked against
+`ppu_obj_line` pixel for pixel. R-Type's cost model: one HOG launch for
+every row of every entry with an opaque pixel (f030fastbobs' plane count
+as Y, the opacity in the endmasks), over the groups from its first to its
+last opaque pixel, four planes, a source read and a destination write per
+plane and group plus a destination read where the endmask is partial; 60
+cycles a launch and 4.9 a bus access at 16 MHz. Those are Hatari's
+figures with the 030 waiting out every blit (F030Arcade `DEBUGGING.md`,
+"Hatari: a 68030 waits out every blit"): an upper bound for hardware.
+
+The 1P frames of the section above, and 600 2P frames from the census's
+`p2_0_0` run (2P GP, Mushroom Cup, Mario Circuit 1, both pads hold B from
+frame 1895, nobody steers; the race runs from frame 1436):
+
+```sh
+make build/race_blit_audit
+REF_INPUT="300:8000,306:0,400:8000,406:0,600:8000,606:0,700:8000,706:0,800:8000,806:0,901:8000,907:0,931:80000000,937:0,1001:8000,1007:0,1031:80000000,1037:0,1395:8000,1401:0,1895:80008000" \
+  REF_SNAP_EVERY=1 REF_SNAP_FROM=2500 REF_SNAP_DIR=build/retain2p \
+  build/ref65816 build/smkx/smk.sfc assets/dsp1.bin 3100
+build/race_blit_audit build/smkx/smk.sfc build/retain/F*.BIN
+build/race_blit_audit build/smkx/smk.sfc build/retain2p/F*.BIN
+```
+
+Opaque sprite pixels that differ from `ppu_obj_line`: 0 in both runs.
+Per picture, mean / max:
+
+| | Entry rows (launches) | Bus accesses | Time |
+| --- | ---: | ---: | ---: |
+| 1P track | 171 / 199 | 2,518 | **1.41 / 1.66 ms** |
+| 1P map: all its sprites redrawn | 393 / 399 | 6,610 | 3.50 / 3.65 ms |
+| 1P map: restoring the boxes of two pictures before | 15.6 boxes | | 1.94 / 2.02 ms |
+| 2P both tracks | 445 / 550 | 6,875 | **3.78 / 4.75 ms** |
+
+- **The track's sprites are cheap for the Blitter**: 1.4 ms per picture
+  in 1P and 3.8 ms in 2P, against roughly 22-31 ms of the DSP's time.
+  Without sprites every track group takes the fused path's direct
+  background branch: no winner selection on the DSP at all.
+- **No priority-0 sprite on a mode 7 row** in either run: drawn on top,
+  no sprite needs a mask of the track's transparent pixels. (The sky rows
+  showed no sprites in these frames.)
+- **The map is cheaper as the DSP's changed groups** (about 226 a picture,
+  above) than as 5.4 ms of restore and redraw: most of its sprites do not
+  move.
+- **Characters to convert:** the Blitter needs the sprites' 8x8
+  characters in planar form, in the current palette slots. Of the 111
+  (2P) to 175 (1P) characters drawn per picture, 9-11 are new or changed
+  against the frame before (55-64 at most): about 300-350 bytes of planar
+  data a picture, which the DSP can make from its VRAM copy and send with
+  the picture. A slot remap of a sprite colour invalidates that colour's
+  characters.
+
+Costs that move with it:
+- **The 68030 and the bus:** 1.4-4.8 ms (Hatari, no overlap) of the
+  68030's scarce budget (game code 35 ms of 40) instead of 22-31 ms of the
+  DSP's. On hardware the launch loop's arithmetic hides behind the
+  transfers; the HOG transfers do not.
+- **The palette's samples:** the histogram counts every 16th pixel of the
+  composed picture, sprites included. A DSP that leaves sprites out must
+  still evaluate them at the sample pixels (one in 16), or the race
+  program's palette input changes against the reference and the histogram
+  equality gate has to be redefined.
+- **Order:** the Blitter draws after the picture's DMA record ends and
+  before the flip, back to front in OAM order (the last entry first).
+
+Not counted: other courses, steering, items and their effects, more
+racers on screen than an unsteered race shows.

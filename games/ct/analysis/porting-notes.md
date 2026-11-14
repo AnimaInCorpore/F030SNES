@@ -3506,3 +3506,19 @@ games/smk `analysis/mode7-25fps.md`, "What changes between race pictures, and th
   the renderer's.
 
 Status here: nothing to take over. The method applies to any static part of a picture this port retains; this copy's reference is `tools/s9x_ref.c` (no `REF_SNAP_FROM`).
+
+## From games/smk, 2026-11-14 (later): race sprites drawn by the Blitter instead of the DSP, counted
+
+Found in games/smk (details: games/smk `analysis/mode7-25fps.md`, "The race's sprites by Blitter, counted").
+`tools/race_blit_audit.c` (host) takes each drawn row's OAM segment from the reference frame loop, the entries
+in range by `ppu_obj_line`'s rules (32 entries, 34 slivers a line) and their opaque pixels (checked against
+`ppu_obj_line`: no differing pixel in 1,198 frames), and prices them with F030Arcade R-Type's Blitter model: one
+HOG launch per entry row (plane count as Y, opacity in the endmasks), 60 cycles a launch and 4.9 a bus access at
+16 MHz, Hatari's figures with the 030 waiting out every blit, so an upper bound. SMK's race: 1.4 ms a picture in
+1P, 3.8 ms in 2P, against 22-31 ms of DSP time for the same sprites; no priority-0 sprite over Mode 7, so none
+needs a mask; 9-11 new or changed 8x8 characters a picture to convert to planar. The catch for every port that
+counts its palette from the composed picture: a DSP that leaves sprites out must still evaluate them at the
+histogram's sample pixels, or the palette input changes.
+
+Status here: nothing to take over. The tool reads SMK's snapshot layout and `ppu_obj_line`; a port with the same
+`snes_ppu.c` sprite code and snapshots can build it as it is.

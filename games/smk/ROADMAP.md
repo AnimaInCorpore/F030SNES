@@ -106,7 +106,10 @@ render profile, see analysis/translator.md "Render profile"):
       (only its sprites: 13% of its groups a picture, double-buffered), so
       it can be kept; and the race's game code (35.2 ms a frame) allows 28
       frames a second before any rendering, so 25 pictures a second also
-      need faster game code, not only the renderer.
+      need faster game code, not only the renderer. Counted the same day:
+      the track's sprites drawn by the Blitter over the DSP's picture
+      (R-Type's model) cost 1.4 ms a picture in 1P and 3.8 ms in 2P
+      (Hatari, an upper bound), against 22-31 ms of DSP time.
 3. SSI: 256x224 at 4 planes is 28,672 bytes a frame: 36.45 ms at the
    ideal 1 MB/s-class rate of the current 25.175 MHz clock, 28.67 ms at
    32 MHz. With the 8 sample words per line (32,256 bytes, 41.0 ms) the
