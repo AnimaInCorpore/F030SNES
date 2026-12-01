@@ -5,9 +5,14 @@ US v1 ROM and the pinned Yoshifanatic1 disassembly. The target display contract
 is 256×224 pixels and four Videl planes: 16 colours per frame, chosen
 adaptively from the SNES palette in OKLab.
 
-The current executable work is the source-addressed ROM asset extractor. A
-source-grounded Falcon gameplay loop is still to be ported. The earlier draft
-with invented movement, a divided screen, and a custom HUD has been withdrawn.
+The game's own program is translated and runs (see "Translated program"
+below). In the patched Hatari it shows the title screen and loops through the
+attract demo races (24,000 frames, every snapshot equal to the host render,
+2026-09-24). With scripted input it goes through the menus into a one-player
+Grand Prix race on Mario Circuit 1 (the timing run of 2026-11-14,
+[analysis/mode7-25fps.md](analysis/mode7-25fps.md); its pictures were not
+compared). It is far below playable speed; [ROADMAP.md](ROADMAP.md) has what
+is next.
 
 ## Source and ROM
 
@@ -27,6 +32,9 @@ git submodule update --init --recursive
 ```
 
 ## Build
+
+These targets build the earlier asset tools and the Videl bring-up viewer; the
+game itself is `make smkx` (see "Translated program").
 
 ```sh
 make smk-assets

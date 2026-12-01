@@ -64,7 +64,7 @@
 
 ## Sharing findings between the SNES ports
 
-Eight Falcon ports follow the same approach, each with its own copy of the
+Nine Falcon ports follow the same approach, each with its own copy of the
 shared code (translator `tools/smkx/`, runtime `falcon/smkx_*`, renderer,
 palette and DSP driver in `src/`, the DSP kernel, the scripts):
 

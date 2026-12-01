@@ -8,8 +8,9 @@ translator status keep the earlier asset work.
 
 Done: placement of all listing instructions against the ROM, context- and
 path-sensitive discovery from the vectors, flag liveness, 68030 emission,
-the TOS runtime, NatFeats diagnostics, the APU IPL handshake model. The
-program reaches the title screen in the patched Hatari.
+the TOS runtime, NatFeats diagnostics, the APU IPL handshake model. In the
+patched Hatari the program reaches the title screen, loops through the attract
+demo races and, with scripted input, runs a Grand Prix race.
 
 Also done:
 

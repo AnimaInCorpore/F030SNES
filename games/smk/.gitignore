@@ -1,6 +1,6 @@
 build/
 out/
-assets/*.zip
-assets/*.bin
+assets/*
+!assets/README.md
 .DS_Store
 __pycache__/

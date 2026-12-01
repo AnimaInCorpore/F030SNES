@@ -1,7 +1,8 @@
 # F030FFVI roadmap
 
 Set up on 2026-09-29 from F030CT's code (commit `359f0df`, all shared fixes
-up to that day). The ROM is in `assets/`; nothing is translated yet.
+up to that day). The ROM goes in `assets/`. The program is translated and runs
+to the first dialogue at Narshe; what was done and what is next follows.
 
 What the ROM and the disassembly tell so far:
 

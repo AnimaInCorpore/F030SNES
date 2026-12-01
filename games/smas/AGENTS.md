@@ -15,7 +15,7 @@
 
 ## Sharing findings between the SNES ports
 
-Eight Falcon ports follow the same approach, each with its own copy of the
+Nine Falcon ports follow the same approach, each with its own copy of the
 shared code (translator `tools/smkx/`, runtime `falcon/smkx_*`, renderer,
 palette and DSP driver in `src/`, the DSP kernel, the scripts):
 
@@ -27,6 +27,7 @@ palette and DSP driver in `src/`, the DSP kernel, the scripts):
 - `../smas`: Super Mario All-Stars (this project)
 - `../ff6`: Final Fantasy VI, Japanese v1.0 (HiROM, 3 MiB, no coprocessor)
 - `../sciv`: Super Castlevania IV (LoROM, 1 MiB, no coprocessor)
+- `../axelay`: Axelay, US (LoROM, 1 MiB, no coprocessor)
 
 - Read this project's `analysis/porting-notes.md` at the start of a
   session: it collects what the other ports have found.

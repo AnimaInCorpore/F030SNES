@@ -20,9 +20,12 @@ The translation runs: `make smwx` places all 62,465 SMWDisX instructions on
 the ROM (every label checked against `SMW_U.sym`), translates 61,911 of them
 and links SMWX.TOS. In the patched Hatari the game boots, uploads its sound
 program, samples and music, and runs its title screen and attract demo
-without a trap. See [analysis/smw.md](analysis/smw.md) for what SMW needed
-on top of F030SMK's translator, and `ROADMAP.md` for what is left (the
-renderer first: the C reference needs seconds of Falcon time per frame).
+without a trap. With scripted input it goes through file and player select
+into the intro level, again without a trap, and matches the reference
+interpreter on that path. See [analysis/smw.md](analysis/smw.md) for what
+SMW needed on top of F030SMK's translator, and `ROADMAP.md` for what is left
+(the renderer first: the C reference needs seconds of Falcon time per
+frame).
 
 | Part | Files | State |
 |---|---|---|

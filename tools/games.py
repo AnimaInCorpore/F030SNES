@@ -11,12 +11,12 @@ GAMES = {
     "smk": dict(
         target="smkx", program="smkx/SMKX.TOS", make_vars=[],
         title="Super Mario Kart (USA)",
-        state="runs to the title screen; 16 colours per frame (four planes), Mode 7 on the DSP",
+        state="title, menus, demo races and a Grand Prix race; 16 colours per frame, Mode 7 on the DSP",
         files=[("SMK.SFC", "the game's ROM"), ("DSP1.BIN", "the cartridge's DSP-1 (uPD77C25) dump, 8 KiB")]),
     "smw": dict(
         target="smwx", program="smwx/SMWX.TOS", make_vars=[],
         title="Super Mario World (USA)",
-        state="title screen and attract demo; 256 colours",
+        state="title screen, attract demo and the intro level; 256 colours",
         files=[("SMW.SFC", "the game's ROM")]),
     "smw2": dict(
         target="yix", program="yix/YIX.TOS", make_vars=["YIX_GSU=interp"],
@@ -26,7 +26,7 @@ GAMES = {
     "dkc": dict(
         target="dkcx", program="dkcx/DKCX.TOS", make_vars=[],
         title="Donkey Kong Country (USA)",
-        state="intro, file select and player-mode menu",
+        state="intro, menus and the first level, Jungle Hijinxs",
         files=[("DKC.SFC", "the game's ROM")]),
     "ct": dict(
         target="ctx", program="ctx/CTX.TOS", make_vars=[],
@@ -46,7 +46,7 @@ GAMES = {
     "axelay": dict(
         target="axlx", program="axlx/AXLX.TOS", make_vars=[],
         title="Axelay (USA)",
-        state="intro story and title screen; the attract demo stops at an untranslated object handler",
+        state="intro story, title screen and attract demo",
         files=[("AXELAY.SFC", "the game's ROM")]),
 }
 

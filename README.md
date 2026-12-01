@@ -21,10 +21,10 @@ reference renderer.
 
 | game | directory | cartridge | state |
 |---|---|---|---|
-| Super Mario Kart | [games/smk](games/smk/README.md) | LoROM + DSP-1 | title screen (the origin of the shared translator, runtime and renderers) |
-| Super Mario World | [games/smw](games/smw/README.md) | LoROM | title screen and attract demo |
+| Super Mario Kart | [games/smk](games/smk/README.md) | LoROM + DSP-1 | title screen, demo races, a Grand Prix race (the origin of the shared translator, runtime and renderers) |
+| Super Mario World | [games/smw](games/smw/README.md) | LoROM | title screen, attract demo, intro level |
 | Super Mario World 2: Yoshi's Island | [games/smw2](games/smw2/README.md) | LoROM + SuperFX 2 | logo, intro, title, file menu (`YIX_GSU=interp`) |
-| Donkey Kong Country | [games/dkc](games/dkc/README.md) | HiROM | intro, file select, player-mode menu |
+| Donkey Kong Country | [games/dkc](games/dkc/README.md) | HiROM | intro, file select, player-mode menu, first level |
 | Chrono Trigger | [games/ct](games/ct/README.md) | HiROM | intro, title, attract scenes, menu shell |
 | Final Fantasy VI (Japan v1.0) | [games/ff6](games/ff6/README.md) | HiROM | title, opening, first dialogue at Narshe |
 | Super Mario All-Stars | [games/smas](games/smas/README.md) | LoROM | set up; translation not started |

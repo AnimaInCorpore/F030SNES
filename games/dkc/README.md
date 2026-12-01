@@ -17,17 +17,19 @@ Cartridge: HiROM FastROM, 4 MiB, no coprocessor.
   are in `DKC1/Routine_Macros_DKC1.asm`.
 - `assets/`: the user's ROM, untracked (see `assets/README.md`).
 
-## State (2026-09-24)
+## State (2026-09-25)
 
 `make dkcx` places all 53,624 listing instructions on the ROM, translates
 50,770 of them (0 unsupported nodes, 0 traps) and links DKCX.TOS (8.4 MB).
 In the patched Hatari the game boots, uploads its sound loader, driver and
 samples, shows "Nintendo presents" and the intro cutscene, and with
 scripted Start presses reaches the file select and the player-mode menu,
-without a trap. Every snapshot matches the host: the fast composer
-against the reference renderer pixel for pixel, the Falcon's planes byte
-for byte. What DKC needed on top of the shared code is in
-[analysis/dkc.md](analysis/dkc.md): direct-page tracking, a runtime that
+without a trap. With more input (`ROADMAP.md`, item 8) it goes on into the
+first level, Jungle Hijinxs, where the Kongs walk and jump; Falcon and
+reference agree through game frame 4693. Every snapshot matches the host:
+the fast composer against the reference renderer pixel for pixel, the
+Falcon's planes byte for byte. What DKC needed on top of the shared code is
+in [analysis/dkc.md](analysis/dkc.md): direct-page tracking, a runtime that
 takes the NMI at `WAI` (DKC runs its whole game in the NMI), table jumps
 as tail calls, DKC's APU loader protocol. `ROADMAP.md` has what is left.
 
