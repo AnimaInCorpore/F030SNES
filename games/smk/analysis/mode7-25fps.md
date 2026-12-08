@@ -412,3 +412,6 @@ Costs that move with it:
 
 Not counted: other courses, steering, items and their effects, more
 racers on screen than an unsteered race shows.
+
+The race program these sections lead to is under way:
+[race-program.md](race-program.md).

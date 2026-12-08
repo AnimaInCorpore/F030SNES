@@ -31,7 +31,7 @@ space := $(empty) $(empty)
 escape_space = $(subst $(space),\$(space),$(1))
 ROM_ZIP_PREREQUISITE := $(call escape_space,$(ROM_ZIP))
 
-.PHONY: check-lc-model check-lc-play bench-lc-play test-ppu-tile test-lcd tile-snaps check-dsp-model check-lcd-model race-snaps bench-race test-ssi test-ppu all preview test falcon run-hatari verify-hatari smk-assets smkx-source smkx run-smkx play-smkx test-dsp1 test-dsp1-hle test-m7 check-snap check-snaps test-palette check-ref clean
+.PHONY: test-race check-lc-model check-lc-play bench-lc-play test-ppu-tile test-lcd tile-snaps check-dsp-model check-lcd-model race-snaps bench-race test-ssi test-ppu all preview test falcon run-hatari verify-hatari smk-assets smkx-source smkx run-smkx play-smkx test-dsp1 test-dsp1-hle test-m7 check-snap check-snaps test-palette check-ref clean
 all: smk-assets
 
 build:
@@ -243,6 +243,12 @@ build/race_blit_audit: tools/race_blit_audit.c src/snes_ppu.c src/snes_ppu.h src
   src/ppu_fast.c src/ppu_fast.h src/palette.c src/palette.h | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tools/race_blit_audit.c src/snes_ppu.c src/ppu_fast.c src/palette.c
 
+# The race program's test data: Mode 7 rows, their segments and planes (tools/race_pack.c).
+build/race_pack: tools/race_pack.c src/snes_ppu.c src/snes_ppu.h src/ppu_internal.h \
+  src/ppu_fast.c src/ppu_fast.h src/palette.c src/palette.h src/m7_plan.c src/m7_plan.h | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tools/race_pack.c src/snes_ppu.c src/ppu_fast.c src/palette.c \
+	  src/m7_plan.c
+
 check-snap: build/ppu_snap $(SMKX)/oklab555.bin
 	build/ppu_snap $(SMKX)/SNAP.BIN $(SMKX)/smk.sfc $(SMKX)/oklab555.bin
 
@@ -358,6 +364,47 @@ test-m7: $(SMKX)/M7TEST.TOS
 	@test -x $(HATARI) || { echo "Patched F030Arcade Hatari missing: $(HATARI)"; exit 1; }
 	python3 scripts/run_smkx.py --program $< --tag m7test --grep M7TEST --fast --timeout 800
 	@grep -a "M7TEST lines" $(SMKX)/m7test-stderr.log | tail -1 | tee /dev/stderr | grep -q 'words $$00000000'
+
+# The race program (falcon/dsp/race.asm, analysis/race-program.md) and its
+# test RACETEST.TOS: race frames from the reference interpreter (the 1P and
+# 2P GP runs of analysis/mode7-25fps.md, a snapshot every 25 frames), packed
+# by tools/race_pack.c with the reference's planes; everything in build/race
+# is derived from the ROM.
+RACE := build/race
+RACE_1P_INPUT := 300:8000,306:0,350:800,356:0,400:8000,406:0,500:8000,506:0,600:8000,606:0,700:8000,706:0,801:8000,807:0,901:8000,907:0,1265:8000,1271:0,1765:8000
+RACE_2P_INPUT := 300:8000,306:0,400:8000,406:0,600:8000,606:0,700:8000,706:0,800:8000,806:0,901:8000,907:0,931:80000000,937:0,1001:8000,1007:0,1031:80000000,1037:0,1395:8000,1401:0,1895:80008000
+build/racesnap/r1p/.stamp: build/ref65816 $(SMKX)/smk.sfc
+	mkdir -p $(@D)
+	REF_INPUT="$(RACE_1P_INPUT)" REF_SNAP_EVERY=25 REF_SNAP_FROM=2400 REF_SNAP_DIR=$(@D) \
+	  build/ref65816 $(SMKX)/smk.sfc $(DSP1_BIN) 3000 > $(@D)/run.log
+	touch $@
+build/racesnap/r2p/.stamp: build/ref65816 $(SMKX)/smk.sfc
+	mkdir -p $(@D)
+	REF_INPUT="$(RACE_2P_INPUT)" REF_SNAP_EVERY=25 REF_SNAP_FROM=2500 REF_SNAP_DIR=$(@D) \
+	  build/ref65816 $(SMKX)/smk.sfc $(DSP1_BIN) 3100 > $(@D)/run.log
+	touch $@
+# RACE_FRAMES: the snapshots RACETEST checks (four by default, two of each layout)
+RACE_FRAMES ?= build/racesnap/r1p/F0000960.BIN build/racesnap/r1p/F0000A8C.BIN \
+  build/racesnap/r2p/F00009C4.BIN build/racesnap/r2p/F0000AF0.BIN
+$(RACE)/racepack.bin: build/race_pack build/racesnap/r1p/.stamp build/racesnap/r2p/.stamp
+	mkdir -p $(RACE)
+	build/race_pack $(SMKX)/smk.sfc $@ $(RACE_FRAMES)
+$(RACE)/race.bin: falcon/dsp/race.asm tools/smkx/dsp_asm.py
+	mkdir -p $(RACE)
+	python3 -m tools.smkx.dsp_asm $< $@
+$(RACE)/race.ext: $(RACE)/race.bin
+RT_PROF ?=
+$(RACE)/t_racetest.o: src/racetest.c src/smkx_prof.h
+	mkdir -p $(RACE)
+	$(CROSS_CC) $(CROSS_CFLAGS) $(if $(RT_PROF),-DRT_PROF=$(RT_PROF)) -c -o $@ $<
+$(RACE)/RACETEST.TOS: falcon/racetest.s $(RACE)/race.bin $(RACE)/race.ext $(RACE)/racepack.bin $(RACE)/t_racetest.o
+	$(VASM) -Felf -m68030 -quiet -nowarn=62 -I$(RACE) -o $(RACE)/racetest.o falcon/racetest.s
+	$(VLINK) -b ataritos -tos-flags 1 -M$(RACE)/racetest.map -o $@ $(RACE)/racetest.o $(RACE)/t_racetest.o
+
+test-race: $(RACE)/RACETEST.TOS
+	@test -x $(HATARI) || { echo "Patched F030Arcade Hatari missing: $(HATARI)"; exit 1; }
+	python3 scripts/run_smkx.py --program $< --tag racetest --grep RACETEST --fast --timeout 1500
+	@grep -a "RACETEST frames" $(SMKX)/racetest-stderr.log | tail -1 | tee /dev/stderr | grep -q 'differing words 00000000'
 
 smkx: $(SMKX)/flags.stamp
 	@$(MAKE) --no-print-directory $(SMKX)/SMKX.TOS

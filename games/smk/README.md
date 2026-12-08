@@ -100,6 +100,12 @@ a window; the race and every frame it does not cover keep the four-plane path ab
 `make check-dsp-model check-lcd-model check-lc-model test-ppu-tile test-lcd check-lc-play`; record and limits
 in [analysis/list-compositor-smk.md](analysis/list-compositor-smk.md).
 
+The race is getting its own DSP program (`falcon/dsp/race.asm`, not yet used by the game): so far the
+background of the race's Mode 7 rows, checked word for word against the reference with sprites off on race
+frames from the reference interpreter, and timed. `make test-race` makes the frames (the 1P and 2P GP runs),
+packs them (`tools/race_pack.c`) and runs RACETEST.TOS; design, record and next steps in
+[analysis/race-program.md](analysis/race-program.md).
+
 ## Controls
 
 Keyboard as pad 1, by key position on a QWERTY layout (Atari scancodes):

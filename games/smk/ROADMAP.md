@@ -111,6 +111,14 @@ render profile, see analysis/translator.md "Render profile"):
       the track's sprites drawn by the Blitter over the DSP's picture
       (R-Type's model) cost 1.4 ms a picture in 1P and 3.8 ms in 2P
       (Hatari, an upper bound), against 22-31 ms of DSP time.
+      Started 2026-11-14 ([analysis/race-program.md](analysis/race-program.md),
+      `make test-race`): R1, the Mode 7 rows' background in its own program
+      (`falcon/dsp/race.asm`), exact on 714 race rows with sprites off;
+      54 ms of DSP time for a 1P frame's 189 rows, 45 ms for a 2P frame's
+      168 (emulated), output overlapped by a fast-interrupt ring for 4 ms.
+      Next: the input in one burst with the per-line setup on the DSP (R2),
+      cell runs and a cheaper TILE0 and c2p (R3), then the sky rows,
+      sprites, the kept map and the switch in the runtime.
 3. SSI: 256x224 at 4 planes is 28,672 bytes a frame: 36.45 ms at the
    ideal 1 MB/s-class rate of the current 25.175 MHz clock, 28.67 ms at
    32 MHz. With the 8 sample words per line (32,256 bytes, 41.0 ms) the

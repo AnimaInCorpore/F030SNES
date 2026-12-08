@@ -4313,3 +4313,32 @@ histogram's sample pixels, or the palette input changes.
 
 Status here: nothing to take over. The tool reads SMK's snapshot layout and `ppu_obj_line`; a port with the same
 `snes_ppu.c` sprite code and snapshots can build it as it is.
+
+## From games/smk, 2026-11-14 (night): a transmit interrupt for 4 cycles a word; Mode 7 at 14 and 5 cycles a pixel
+
+Found building SMK's race program (games/smk `analysis/race-program.md`, `falcon/dsp/race.asm`, checked by
+`make test-race`: 714 race rows, no differing word):
+
+- **The output ring's interrupt cost about as much as the polling it replaced (Hatari).** F030CT's ring
+  (`tx_isr`: a long interrupt, `jsr` at the vector, `jset`/`bset` marking, `rti`) overlapped SMK's output, but
+  its interrupt took 7.8 ms and the writer 4 ms of a 2P race frame (10,752 words, about 17 instruction cycles a
+  word): the frame got 0.6 ms faster than with polled sending (1P: 91.5 -> 90.9 ms). A *fast* interrupt over a
+  ring of pairs [plane word, CRB value] costs about 4 cycles a word (2P: drawn 57.7 ms, drawn and sent 61.6 ms):
+  - the vectors P:$0010 and $0012: `movep y:(r6)+,x:m_tx` and `movep y:(r6)+,x:m_crb`, two one-word
+    instructions, no `jsr` (Hatari emulates fast interrupts);
+  - every pair's CRB value keeps TIE on except a batch's last; the writer appends a batch (a row), then turns
+    the previous batch's last value to "on", then sets TIE if the interrupt had stopped: whichever value the
+    interrupt read, it never sends an unwritten word;
+  - writing CRB with TE kept set only changes TIE in Hatari (`dsp_core_ssi_configure`), so the values must
+    carry the other CRB bits as they are when the interrupt writes them (RE while commands come over the SSI);
+  - the frame's first word still goes out polled; the writer checks room once a batch.
+- **Mode 7 loops at 14 and 5 cycles a pixel** (the general kernel's INSIDE loop is about 22 plus its compose):
+  INSIDE with VRAM words as (tile ^ $80) << 16 | texel (a texel word is its CGRAM index as an address; the
+  signed map byte times 2^13 in one MAC adds (tile - 128) * 64 to the row table's (tv & 7) * 8 + 8192), both
+  coordinates packed in A, one product by 2^13 turning either into its table entry's address; TILE0 with u and
+  v mod 2048 stepped by the AGU in modulo-2048 registers over 2048-entry tables, no data ALU work at all.
+- **Hatari's DSP cost model**, for planning loops: 2 clocks an instruction; +2 for (Rn+Nn), -(Rn), absolute
+  addresses and long immediates; +2 for each further external space (X, Y, P) one instruction touches; a
+  register loaded by a parallel move is used as an address only from the second instruction after.
+
+Status here: not in this copy: `falcon/dsp/ppu.asm`'s `tx_isr` is CT's long interrupt. To take the ring over: the two vectors, the writer's batch end and room check (games/smk `race.asm`, `batch` and `room`) and CRB values with this copy's RE state. The Mode 7 kernel here is `smkx_m7dsp.s` / `M7K`: compare its cycles a pixel first.
