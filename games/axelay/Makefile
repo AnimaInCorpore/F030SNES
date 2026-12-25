@@ -85,6 +85,23 @@ LC_ACTIVE := $(if $(filter 1,$(AXLX_TC)),0,$(AXLX_LC))
 # 1: no SPC700 once the game's driver would start; port writes are echoed
 # (src/smkx_apu.c). FF6's driver costs the 68030 minutes for the title theme.
 AXLX_APU_ECHO ?= 0
+# 1: stage 2's logic on its own, timed (falcon/s2_rt.s): S2_TICKS game ticks
+# from each captured state next to the program.
+AXLX_S2 ?= 0
+AXLX_S2_TICKS ?= 60
+AXLX_S2_PROF ?= 0               # 1: PC samples (tools/s2_prof.py)
+AXLX_S2_LIVE ?= 0               # 1 (with S2_DRAW=2): pictures and ticks as the game is played (falcon/s2_live.s)
+AXLX_S2_PACE ?= 100             # ticks per 100 V-blanks at the most
+# 1: the game from its start, stage AXLX_S2_STAGE first, stage 2 by its own pictures (falcon/s2_play.s);
+# AXLX_S2_TICKS=0: no end
+AXLX_S2_PLAY ?= 0
+AXLX_S2_STAGE ?= 2
+AXLX_S2_SAFE ?= 0               # 1: the ship is never lost (tests)
+AXLX_S2_FROM ?= 0               # 1: stage 2 starts from the state S2ST00.BIN next to the program (tests)
+AXLX_S2_LAYER ?= 1              # 0: stage 2 without the moving background behind and the stars (tests)
+AXLX_S2_DRAW ?= 0               # 2: stage 2's pictures too (src/s2_pic.c), one every second tick; 0: only its logic
+# Translated sources assembled at a time (only those newer than their objects).
+ASM_JOBS ?= 8
 # Scripted joypad input, FRAME:PAD pairs (tools/smkx/input_script.py).
 AXLX_INPUT ?=
 AXLX_PY := $(wildcard tools/smkx/*.py) tools/smkx/dispatch_targets.txt tools/smkx/natives.txt tools/smkx/probes.txt tools/smkx/interrupt_targets.txt \
@@ -110,12 +127,21 @@ AXLX_LC_OBJ := $(AXLX)/lc_plan.o $(AXLX)/smkx_lc.o
 AXLX_LC_BIN := $(AXLX)/ppulc.bin $(AXLX)/ppulcw.bin $(AXLX)/ppulc7.bin
 endif
 AXLX_C_OBJ := $(AXLX_LC_OBJ) $(AXLX)/snes_ppu.o $(AXLX)/smkx_video.o $(AXLX)/palette.o $(AXLX)/smkx_m7.o \
-  $(AXLX)/m7_plan.o $(AXLX)/spc700.o $(AXLX)/smkx_apu.o $(AXLX_DSP_OBJ) $(AXLX)/ppu_dsp_plan.o
+  $(AXLX)/m7_plan.o $(AXLX)/spc700.o $(AXLX)/smkx_apu.o $(AXLX)/axl_music.o $(AXLX_DSP_OBJ) $(AXLX)/ppu_dsp_plan.o
+ifeq ($(strip $(AXLX_S2_DRAW)),2)
+AXLX_C_OBJ += $(AXLX)/s2_glue.o $(AXLX)/s2_pic.o
+$(AXLX)/s2_glue.o $(AXLX)/s2_pic.o: src/s2_types.h src/s2_pic.h src/s2_dsp.h
+$(AXLX)/s2_glue.o: AXLX_FIXED := -DS2_DRAW=$(strip $(AXLX_S2_DRAW))
+ifeq ($(strip $(AXLX_S2_LAYER)),1)
+$(AXLX)/s2_pic.o: AXLX_FIXED := -DS2D_WITH_LAYER
+endif
+AXLX_DSP_BIN += $(AXLX)/s2obj.bin
+endif
 
 # C that translated code calls (the APU glue) runs with the VBL enabled; the
 # VBL runs the translated NMI on the interrupted registers, so gcc must not
 # borrow a5 (WRAM) or a6 (the 65816 stack) there (F030SMK's finding).
-$(AXLX)/spc700.o $(AXLX)/smkx_apu.o: AXLX_FIXED := -ffixed-a5 -ffixed-a6 -DSMKX_APU_FRAME=$(AXLX_APU_FRAME) -DSMKX_APU_ECHO=$(AXLX_APU_ECHO)
+$(AXLX)/spc700.o $(AXLX)/smkx_apu.o $(AXLX)/axl_music.o: AXLX_FIXED := -ffixed-a5 -ffixed-a6 -DSMKX_APU_FRAME=$(AXLX_APU_FRAME) -DSMKX_APU_ECHO=$(AXLX_APU_ECHO)
 $(AXLX_LC_OBJ): AXLX_FIXED := -DLC_PROF -DLC_FIXED=$(AXLX_LC_FIXED) -DLC_BLIT_MIN=$(AXLX_LC_BLIT_MIN) -DLC_REFUSE_MATH=$(AXLX_LC_MATH) -DLC_SPLIT_RING=$(AXLX_LC_SPLIT) -DSMKX_LC_SYNC=$(if $(filter 1,$(AXLX_LC_CHECK)),1,$(AXLX_LC_SYNC)) -DSMKX_LC_CHECK=$(AXLX_LC_CHECK) -DSMKX_SNAP_FROM=$(AXLX_LC_CHECK_FROM) -DSMKX_LC_ALLPAGES=$(AXLX_LC_ALLPAGES) -DSMKX_LC_DIAG=$(AXLX_LC_DIAG)
 
 $(AXLX)/%.o: src/%.c src/snes_ppu.h src/palette.h src/smkx_m7.h src/m7_plan.h src/smkx_prof.h src/spc700.h \
@@ -127,12 +153,20 @@ AXLX_FLAGS := FRAMES=$(AXLX_FRAMES) RENDER_EVERY=$(AXLX_RENDER_EVERY) \
   SNAP_EVERY=$(AXLX_SNAP_EVERY) SNAP_FROM=$(AXLX_SNAP_FROM) M7_DSP=$(AXLX_M7_DSP) PROFILE=$(AXLX_PROFILE) \
   PROFILE_FROM=$(AXLX_PROFILE_FROM) PARTIAL_CHECK=$(AXLX_PARTIAL_CHECK) PARTIAL=$(AXLX_PARTIAL) APU_FRAME=$(AXLX_APU_FRAME) APU_ECHO=$(AXLX_APU_ECHO) DIAG=$(AXLX_DIAG) LZ=$(AXLX_LZ) LZ_CHECK=$(AXLX_LZ_CHECK) TC=$(AXLX_TC)
 AXLX_FLAGS += LC=$(LC_ACTIVE) LC_BLIT_MIN=$(AXLX_LC_BLIT_MIN) LC_MATH=$(AXLX_LC_MATH) LC_FIXED=$(AXLX_LC_FIXED) LC_SPLIT=$(AXLX_LC_SPLIT) LC_SYNC=$(AXLX_LC_SYNC) LC_CHECK=$(AXLX_LC_CHECK) LC_CHECK_FROM=$(AXLX_LC_CHECK_FROM) LC_ALLPAGES=$(AXLX_LC_ALLPAGES) LC_DIAG=$(AXLX_LC_DIAG)
+ifneq ($(AXLX_S2),0)
+AXLX_FLAGS += S2=$(AXLX_S2) S2_TICKS=$(AXLX_S2_TICKS) S2_PROF=$(AXLX_S2_PROF) S2_DRAW=$(AXLX_S2_DRAW) S2_LAYER=$(AXLX_S2_LAYER) S2_LIVE=$(AXLX_S2_LIVE) S2_PACE=$(AXLX_S2_PACE) S2_PLAY=$(AXLX_S2_PLAY) S2_STAGE=$(AXLX_S2_STAGE) S2_SAFE=$(AXLX_S2_SAFE) S2_FROM=$(AXLX_S2_FROM)
+endif
 $(AXLX)/flags.stamp: FORCE | $(AXLX)/sources.txt
 	@test "$$(cat $@ 2>/dev/null)" = "$(AXLX_FLAGS)" || { echo "$(AXLX_FLAGS)" > $@; rm -f $(AXLX)/AXLX.TOS; }
 
 FORCE:
 
 $(AXLX)/m7c2p.bin: falcon/dsp/m7c2p.asm tools/smkx/dsp_asm.py
+	mkdir -p $(AXLX)
+	python3 -m tools.smkx.dsp_asm --boot $< $@
+
+# Stage 2's pictures (src/s2_pic.c)
+$(AXLX)/s2obj.bin: falcon/dsp/s2obj.asm tools/smkx/dsp_asm.py
 	mkdir -p $(AXLX)
 	python3 -m tools.smkx.dsp_asm --boot $< $@
 
@@ -150,17 +184,18 @@ INFO_WAIT ?= 0
 $(AXLX)/info.i: $(AXLX)/sources.txt ../../tools/port_info.py ../../tools/games.py FORCE
 	python3 ../../tools/port_info.py axelay $@ --rom $(AXLX)/axelay.sfc --wait $(INFO_WAIT)
 
-$(AXLX)/AXLX.TOS: $(AXLX)/sources.txt falcon/smkx_rt.s falcon/smkx_rt.i falcon/smkx_info.s $(AXLX)/info.i \
+$(AXLX)/AXLX.TOS: $(AXLX)/sources.txt falcon/smkx_rt.s falcon/s2_rt.s falcon/s2_walk.s falcon/s2_live.s falcon/s2_play.s falcon/s2_nat.s falcon/smkx_rt.i falcon/smkx_info.s $(AXLX)/info.i \
   falcon/smkx_video.s falcon/smkx_lcput.s falcon/ssi_play.s falcon/smkx_m7dsp.s falcon/smkx_dspboot.s $(AXLX_C_OBJ) $(AXLX)/flags.stamp \
   $(AXLX)/oklab555.bin $(AXLX)/m7c2p.bin $(AXLX)/ppu.bin $(AXLX)/ppu7.bin $(AXLX)/ppuw.bin $(AXLX)/ppuret.bin $(AXLX_LC_BIN) $(AXLX_DSP_BIN) $(AXLX)/input.s
 	$(VASM) -Felf -m68030 -quiet -nowarn=62 -Ifalcon -I$(AXLX) -DSMKX_FRAMES=$(AXLX_FRAMES) \
 	  -DSMKX_RENDER_EVERY=$(AXLX_RENDER_EVERY) -DSMKX_SNAP_EVERY=$(AXLX_SNAP_EVERY) -DSMKX_SNAP_FROM=$(AXLX_SNAP_FROM) -DSMKX_LC=$(LC_ACTIVE) \
-	  -DSMKX_M7_DSP=$(AXLX_M7_DSP) -DSMKX_PROFILE_FROM=$(AXLX_PROFILE_FROM) -DSMKX_DIAG=$(AXLX_DIAG) -DCT_LZ=$(AXLX_LZ) -DCT_LZ_CHECK=$(AXLX_LZ_CHECK) -DSMKX_TC=$(AXLX_TC) -o $(AXLX)/rt.o falcon/smkx_rt.s
+	  -DSMKX_M7_DSP=$(AXLX_M7_DSP) -DSMKX_PROFILE_FROM=$(AXLX_PROFILE_FROM) -DSMKX_DIAG=$(AXLX_DIAG) -DCT_LZ=$(AXLX_LZ) -DCT_LZ_CHECK=$(AXLX_LZ_CHECK) -DSMKX_TC=$(AXLX_TC) \
+	  -DSMKX_S2=$(AXLX_S2) -DS2_TICKS=$(AXLX_S2_TICKS) -DS2_PROF=$(AXLX_S2_PROF) -DS2_DRAW=$(AXLX_S2_DRAW) -DS2_LAYER=$(AXLX_S2_LAYER) -DS2_LIVE=$(AXLX_S2_LIVE) -DS2_PACE=$(AXLX_S2_PACE) -DS2_PLAY=$(AXLX_S2_PLAY) -DS2_STAGE=$(AXLX_S2_STAGE) -DS2_SAFE=$(AXLX_S2_SAFE) -DS2_FROM=$(AXLX_S2_FROM) -o $(AXLX)/rt.o falcon/smkx_rt.s
 	$(VASM) -Felf -m68030 -quiet -nowarn=62 -o $(AXLX)/tables.o $(AXLX)/smkx_tables.s
 	$(VASM) -Felf -m68030 -quiet -nowarn=62 -o $(AXLX)/input.o $(AXLX)/input.s
-	for f in $$(cat $(AXLX)/sources.txt); do \
-	  $(VASM) -Felf -m68030 -quiet -nowarn=62 -Ifalcon -o $(AXLX)/$${f%.s}.o $(AXLX)/$$f || exit 1; \
-	done
+	sed 's/\.s$$//' $(AXLX)/sources.txt | xargs -P $(ASM_JOBS) -I{} sh -c \
+	  'test $(AXLX)/{}.o -nt $(AXLX)/{}.s && test $(AXLX)/{}.o -nt falcon/smkx_rt.i || \
+	   { $(VASM) -Felf -m68030 -quiet -nowarn=62 -Ifalcon -o $(AXLX)/{}.new $(AXLX)/{}.s && mv $(AXLX)/{}.new $(AXLX)/{}.o; } || exit 255'
 	$(VLINK) -b ataritos -tos-flags 1 -M$(AXLX)/AXLX.map -o $@ $(AXLX)/rt.o \
 	  $$(sed 's/\.s$$/.o/;s|^|$(AXLX)/|' $(AXLX)/sources.txt) $(AXLX)/tables.o $(AXLX)/input.o $(AXLX_C_OBJ)
 
@@ -169,7 +204,7 @@ axlx: $(AXLX)/AXLX.TOS
 # The emitter's instruction sequences against a 65816 reference on a 68030
 # model (needs vasm and `pip install machine68k`; tools/emit_bench.py).
 test-emit:
-	VASM=$(VASM) python3 -m tools.emit_tests
+	VASM=$(VASM) python3 -m tools.emit_tests -j $(ASM_JOBS)
 
 run-axlx: axlx
 	@test -x $(HATARI) || { echo "Patched F030Arcade Hatari missing: $(HATARI)"; exit 1; }

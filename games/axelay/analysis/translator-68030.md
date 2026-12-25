@@ -90,3 +90,25 @@ Microbenchmark source/binary are in `build/emit-perf/perf.s` / `PERF.TOS`;
 logs are `build/scivx/emitperf{,-repeat}-stderr.log`. Baseline/final generated
 sources and objects are in `build/emit-before` and `build/emit-after`; smoke
 log is `build/scivx/emitgame-stderr.log`, snapshot `build/emit-after/SNAP.BIN`.
+
+## Additions of 2026-12-25 (stage 2)
+
+Correctness: an indexed operand from `$FF00` on (`lda $FFE8,x`: a record 24 bytes before X) carries into the next bank. In
+a system bank that is WRAM below `$2000`, but the translation read, or wrote, behind this bank's ROM. Such operands
+now go through the page tables with the whole 24-bit sum (`loc()`; test `negative`). 37 places in Axelay: 30 in the second
+weapon's code ($0292E6 to $0293A8), 7 more in bank $02. SMK had found and fixed the same fault on 2026-09-25; it was in
+`porting-notes.md`, but this copy had not taken it over. Its second finding there, bank `$7F` operands whose index runs past
+the end of WRAM, is not in this copy either; not checked whether Axelay has such a place.
+
+Speed, each with its switch in `SMKX_EMIT_OFF`: `quick` (indexed pointers by one signed compare instead of the page tables), `regs`
+and `swap` (registers in the liveness pass; words kept in memory order between a load and its stores), `carry`, `frames` (calls
+without the 65816 return address where nobody looks at it), `direct` and `mpy` (entries of their own for the registers a V-blank
+writes). A tick of stage 2 takes 9.5 ms on average over the 19 states (Hatari `a305097b`, emulated).
+
+`tools/smkx/natives.txt` takes, besides whole routines (`$ENTRY $END name`):
+
+- `$BBAAAA > $EXIT0,$EXIT1 name`: a native in the middle of a routine. It gets a table of the translation's labels
+  in a0 and jumps to one of them.
+- `name:m8` there: the accumulator is 8 bits wide at the entry and at the exits.
+
+`python -m tools.emit_tests -j 6` runs all groups in about 25 s.

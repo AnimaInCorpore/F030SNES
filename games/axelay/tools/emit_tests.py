@@ -1,6 +1,8 @@
 """Tests for the emitter's instruction sequences (tools/emit_bench.py runs them).
 
-    python3 -m tools.emit_tests [-k substring]
+    python3 -m tools.emit_tests [-k substring] [-j jobs]
+
+-j runs that many tests at once, each in its own process.
 
 Each test translates real 65816 instructions with the real Emitter, runs the
 result on the 68030 model and compares registers, memory and the flags that
@@ -42,12 +44,12 @@ def check_flags(res: B.Result, live: int, exp: dict, what: str):
 
 # --- ADC / SBC ---------------------------------------------------------------------
 
-def test_adc_sbc(b: B.Bench, folded: bool):
+def test_adc_sbc(b: B.Bench, folded: bool, masks=MASKS):
     n = 0
     for mn, ref in (("ADC", B.adc), ("SBC", B.sbc)):
         for eight in (True, False):
             for imm in (True, False):
-                for live in MASKS:
+                for live in masks:
                     for a in vals(eight, 5):
                         for m in vals(eight, 5):
                             for c in (0, 1):
@@ -235,13 +237,111 @@ def test_paged(b: B.Bench):
     return n
 
 
+def test_quick(b: B.Bench):
+    """`$0000,x` and its kin: an index from $8000 through a3, one below
+    $1F00 through a4 or a5, the rest and every edge through the helpers."""
+    from tools.smkx.analyze import rom_index
+    n = 0
+    LO, HI = B.HOST + 0x100000, B.HOST + 0x140000          # bank:$0000 and bank:$8000 of an unknown bank
+    edges = [0, 1, 0x1EFF, 0x1F00, 0x1FFF, 0x2000, 0x4212, 0x7FFF, 0x8000, 0x8001, 0xFEFF, 0xFF00, 0xFFFF]
+    for mn, mode, reg in (("LDA", O.ABSY, "d2"), ("LDA", O.ABSX, "d1"), ("LDY", O.ABSX, "d1"), ("LDX", O.ABSY, "d2"),
+                          ("LDA", O.LONGX, "d1"), ("STA", O.ABSY, "d2"), ("STA", O.ABSX, "d1"),
+                          ("CMP", O.ABSX, "d1"), ("INC", O.ABSX, "d1")):
+        for eight in (True, False):
+            for known in ((True,) if mode == O.LONGX else (True, False)):
+                for v in (0, 2, 0xFF):
+                    bank = 0x03
+                    val = (bank << 16 | v) if mode == O.LONGX else v
+                    lines = b.emit([(mn, mode, val)], [N | Z | C], m8=eight, x8=False,
+                                   dbr=bank if known else None)
+                    for idx in edges + [rnd.randrange(0x10000) for _ in range(6)]:
+                        low, high = idx < 0x1F00, 0x8000 <= idx < 0xFF00
+                        if low:
+                            host = (B.WRAM if known else LO) + v + idx
+                        elif known:
+                            host = B.ROMB + rom_index(bank << 16 | 0x8000) + v + idx - 0x8000
+                        else:
+                            host = HI + v + idx - 0x8000
+                        slow = not (low or high) or (mn in ("STA", "INC") and not low)
+                        m = rnd.randrange(0x10000)
+                        mem = {host: m & 0xFF, host + 1: m >> 8} if low or high else {}
+                        a = 0x1234
+                        regs = {"d0": 0x00AA0000 | a, "d3": bank << 16, "a3": HI, "a4": LO, "ccr": cc(1), "vf": 0}
+                        regs[reg] = idx
+                        r = b.run(lines, regs, mem, extra=B.TRAPS + B.SLOW)
+                        what = f"{mn} {mode} {'8' if eight else '16'}-bit v={v:#x} index={idx:#x} known={known}"
+                        mask = 0xFF if eight else 0xFFFF
+                        a24 = (bank << 16 | v) + idx
+                        if not (low or high):
+                            m = B.slow_readw(a24)
+                        got = b.mem.r32(B.RTLOG + 0x100)
+                        want = 0 if not slow else 2 if mn == "INC" and not (low or high) else 1
+                        assert got == want, f"{what}: {got} slow calls, expected {want}"
+                        if slow:
+                            assert b.mem.r32(B.RTLOG + 0x104) == a24, f"{what}: the helper's address"
+                        if mn != "CMP":
+                            assert r.c == 1, f"{what}: X (the carry) lost"
+                        if mn in ("LDA", "LDX", "LDY"):
+                            d = r.d[{"A": 0, "X": 1, "Y": 2}[mn[2]]]
+                            assert (d if mn != "LDA" else d & mask) & 0xFFFF == (m & mask if mn == "LDA" else m), what
+                            nz = m & mask if mn == "LDA" else m
+                            top = 0x80 if eight and mn == "LDA" else 0x8000
+                            check_flags(r, N | Z, {"Z": int(nz == 0), "N": int(bool(nz & top)), "C": 1, "V": 0}, what)
+                        elif mn == "CMP":
+                            diff = (a & mask) - (m & mask)
+                            check_flags(r, N | Z | C, {"C": int(diff >= 0), "Z": int(diff == 0),
+                                                       "N": int(bool(diff & (mask + 1 >> 1))), "V": 0}, what)
+                        else:
+                            new = a if mn == "STA" else m + 1
+                            if slow:
+                                st = b.mem.r8(B.RTLOG + 0x108) if eight else b.mem.r16(B.RTLOG + 0x108)
+                            else:
+                                st = b.mem.r8(host) | (0 if eight else b.mem.r8(host + 1) << 8)
+                            assert st == new & mask, f"{what}: stored {st:#x}, expected {new & mask:#x}"
+                            if eight and low:
+                                assert b.mem.r8(host + 1) == m >> 8, f"{what}: the next byte changed"
+                            assert r.d[0] & 0xFFFF == a, f"{what}: A changed"
+                        n += 1
+    return n
+
+
+def test_negative(b: B.Bench):
+    """`$FFE8,x`, a record before X: the sum carries into the next bank, so in
+    a system bank it is looked up (WRAM there), never read behind this bank's ROM."""
+    n = 0
+    LO, HI = B.HOST + 0x100000, B.HOST + 0x140000
+    for mn, mode, reg in (("LDA", O.ABSX, "d1"), ("LDA", O.ABSY, "d2"), ("STA", O.ABSX, "d1"), ("STZ", O.ABSX, "d1")):
+        for eight in (True, False):
+            for known in (True, False):
+                for v in (0xFF00, 0xFFE8, 0xFFFE):
+                    for idx in (0, 1, 0x17, 0x18, 0x100, 0x10F0, 0x1F00, 0x2000, 0x7FFF, 0x8000, 0xFFFF):
+                        bank = 0x02
+                        lines = b.emit([(mn, mode, v)], [N | Z | C], m8=eight, x8=False, dbr=bank if known else None)
+                        regs = {"d0": 0x00AA1234, "d3": bank << 16, "a3": HI, "a4": LO, "ccr": cc(1), "vf": 0}
+                        regs[reg] = idx
+                        r = b.run(lines, regs, {}, extra=B.TRAPS + B.SLOW)
+                        a24, what = (bank << 16 | v) + idx, f"{mn} {mode} {eight=} v={v:#x} index={idx:#x} {known=}"
+                        assert b.mem.r32(B.RTLOG + 0x100) == 1, f"{what}: not looked up"
+                        assert b.mem.r32(B.RTLOG + 0x104) & 0xFFFFFF == a24, f"{what}: the address"
+                        assert r.c == 1, f"{what}: X (the carry) lost"
+                        if mn == "LDA":
+                            mask = 0xFF if eight else 0xFFFF
+                            assert r.d[0] & mask == B.slow_readw(a24) & mask, what
+                        else:
+                            st = b.mem.r8(B.RTLOG + 0x108) if eight else b.mem.r16(B.RTLOG + 0x108)
+                            assert st == (0 if mn == "STZ" else 0x34 if eight else 0x1234), what
+                        n += 1
+    return n
+
+
 # --- hardware registers: direct entries, plain stores, the bank guard ------------------
 
 def test_regs(b: B.Bench):
-    from tools.smkx.emit import PLAIN21, PLAIN42, PLAIN43, SHADOW_R
+    from tools.smkx.emit import DIRECT_B, DIRECT_W, PLAIN21, PLAIN42, PLAIN43, SHADOW_R
     n = 0
     WR = [0x2100, 0x2101, 0x2105, 0x210C, 0x2123, 0x2131, 0x2133, 0x4200, 0x4201, 0x4207, 0x4209, 0x420C,
-          0x420D, 0x4300, 0x4305, 0x437A, 0x2122, 0x2116, 0x2180, 0x2143, 0x420B]
+          0x420D, 0x4300, 0x4305, 0x437A, 0x2122, 0x2116, 0x2180, 0x2143, 0x420B,
+          0x2102, 0x210D, 0x2114, 0x2115, 0x211B, 0x211D, 0x2121]
     for reg in WR:
         for eight in (True, False):
             for known in (True, False):          # a known system bank, or an unknown one
@@ -278,6 +378,9 @@ def test_regs(b: B.Bench):
                                     assert r.mem[B.RTLOG + 1] == val & 0xFF, "NMITIMEN byte"
                             else:
                                 assert slow >= 1, (hex(reg), "generic helper not used")
+                                if known and reg in (DIRECT_B if eight else DIRECT_W):      # its own entry, with the value in d6
+                                    st = b.mem.r8(B.RTLOG + 0x108) if eight else b.mem.r16(B.RTLOG + 0x108)
+                                    assert slow == 1 and b.mem.r32(B.RTLOG + 0x104) == reg and st == val, (hex(reg), eight, slow, hex(st), hex(val))
                             # the stored register and the live flags are unchanged
                             assert r.d[0] & 0xFFFF == (a if not eight else (0xCC00 | a & 0xFF) if False else r.d[0] & 0xFFFF)
                             if live:
@@ -387,7 +490,7 @@ def test_dispatch(b: B.Bench):
     """rt_dispatch with its cache equals the version without (git HEAD): the
     same handler for every key, the same registers and CCR, the same miss."""
     import subprocess
-    old_src = subprocess.run(["git", "show", "HEAD:falcon/smkx_rt.s"], cwd=B.ROOT, capture_output=True,
+    old_src = subprocess.run(["git", "show", "HEAD:./falcon/smkx_rt.s"], cwd=B.ROOT, capture_output=True,
                              text=True).stdout
     new_src = (B.ROOT / "falcon/smkx_rt.s").read_text()
     keys = sorted(rnd.sample(range(0x100, 0x3FFFFF), 700))
@@ -521,10 +624,13 @@ TESTS = {
     "bit_immediate": test_bit_immediate,
     "width_fields": test_width_fields,
     "page_fields": test_page_fields,
-    "adc_sbc": lambda b: test_adc_sbc(b, False),
-    "adc_sbc_folded": lambda b: test_adc_sbc(b, True),
+    # the long ones in parts, by the flags that are live
+    **{f"adc_sbc_{i}": lambda b, i=i: test_adc_sbc(b, False, MASKS[2 * i:2 * i + 2]) for i in range(8)},
+    **{f"adc_sbc_folded_{i}": lambda b, i=i: test_adc_sbc(b, True, MASKS[4 * i:4 * i + 4]) for i in range(4)},
     "rmw": test_rmw,
     "paged": test_paged,
+    "quick": test_quick,
+    "negative": test_negative,
     "regs": test_regs,
     "plain_sets": test_plain_sets,
     "plb": test_plb,
@@ -534,10 +640,24 @@ TESTS = {
 
 def main(argv):
     key = argv[argv.index("-k") + 1] if "-k" in argv else ""
+    jobs = int(argv[argv.index("-j") + 1]) if "-j" in argv else 1
+    if jobs > 1:
+        import subprocess
+        from concurrent.futures import ThreadPoolExecutor
+
+        def one(name):
+            return subprocess.run([sys.executable, "-m", "tools.emit_tests", "-only", name],
+                                  capture_output=True, text=True)
+        with ThreadPoolExecutor(jobs) as pool:
+            done = list(pool.map(one, [t for t in TESTS if key in t]))
+        for r in done:
+            print((r.stdout + r.stderr).strip(), flush=True)
+        return int(any(r.returncode for r in done))
+    only = argv[argv.index("-only") + 1] if "-only" in argv else None
     b = B.Bench()
     ok = True
     for name, fn in TESTS.items():
-        if key not in name:
+        if key not in name or (only and name != only):
             continue
         try:
             n = fn(b)

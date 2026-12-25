@@ -4916,3 +4916,41 @@ compositor, `rt_snap_refused`), the Makefile's two lines for them, and the host 
 The fallback here is another one (`ppu_fast_render` + `ppu_c2p8`), so what a refused frame costs is not known: look at
 PPU_ST_FALLBACKS in long runs first. The retry fits only where composing runs beside the game. (3) does not apply (no
 `smkx_apu.c`). The compositor is on by default here: (4) is worth measuring for this game, it was measured for CT only.
+
+## From games/axelay, 2026-12-25: SMK's bank-crossing fault really bites; a cheaper tick; a stage with its own DSP run lists
+
+From giving Axelay's stage 2 its own renderer (`games/axelay/analysis/stage2.md`): 14 to 24 pictures a second in true colour,
+of 25 possible. Figures: patched Hatari `v2.6.1-devel (Dec 23 2026)`, commit `a305097b`, emulated, not a physical Falcon.
+
+1. **Operands from $FF00 on with an index** (`lda $FFE8,x`: the record before X). SMK's finding of 2026-09-25 (above:
+   `STA.w $FFFF,Y`, "bank-crossing") had not been taken over in Axelay, although it stood in its notes. A search for a free slot read
+   the next bank's ROM instead of WRAM, so the second weapon never fired, and 26 `sta` could write into the ROM copy. It looked like a
+   timing difference (239 bytes of WRAM after 60 ticks). Recognised by comparing the memory with snes9x's tick by tick and listing the code
+   that ran for the first time in the first tick that differed. In Axelay's `tools/smkx/emit.py` (`loc()`) it is fixed for system banks and
+   unknown ones; SMK's version takes every bank. Test: group `negative` in `tools/emit_tests.py`.
+2. **Emitter** (`tools/smkx/emit.py`, `liveness.py`; each part can be switched off with `SMKX_EMIT_OFF`): `quick`: pointers in X or Y with an
+   unknown bank are sorted by one signed compare instead of the page tables (3,190 of 3,350 such places); `regs`: AL, AH, X and Y are
+   followed like the flags, so a store swaps bytes back only for a reader; `swap`: a word that is only loaded and stored stays in memory
+   order; `frames`: no 65816 return address for procedures where nobody looks at it (the stack page then differs from the SNES's);
+   `direct`, `mpy`: entries of their own for the registers a V-blank writes; `carry`. `natives.txt` also takes a native in the
+   middle of a routine (`$BBAAAA > $EXIT0,$EXIT1 name`). All tested in `tools/emit_tests.py` (`-j 6`: 25 s). The ticks were not measured part by
+   part. A new cache key in `rt_dispatch` gave 0.3% there: not worth taking over.
+3. **Sound uploads**: a driver that receives its data with a copy of the SPC700's boot loop costs a handshake a byte (6.2 s for one piece of
+   music). `smkx_apu_upload()` (`src/smkx_apu.c`) recognises the loop by its code and copies the block: 0.28 s, the same 64 KB afterwards.
+4. **A renderer by differences.** The DSP composes everything over one background that stands still in the bitmap (the Videl scrolls it), keeps
+   a hash of every 12 pixels, and sends only changed blocks as runs (skip, copy from the clean bitmap, pixels). The 68030 walks the list
+   into the one visible page, ahead of the beam. The cost follows what changes: 2,000 to 13,000 words a picture in most sections, 19,000 with
+   two full layers moving against each other, where the SSI (500,000 words a second) is the limit. What had to be learned:
+   - *The list buffer must hold a whole picture of single pixels* (60,657 words were seen). DMA record past a smaller one hung the program.
+   - *Send the next picture's commands while the last list is still being made* (host-port interrupt, vector `$3fc`), all but the last word.
+     Only tried in Hatari.
+   - *Odd scroll positions in true colour*: the video address moves in steps of 2 pixels; the odd one is HDB, which counts at once, so
+     it is written in the V-blank.
+   - *Captures of steady scenes prove little.* 19 of them were right while a ceiling and a floor were missing between them. Capture across
+     scene changes, and draw every scene straight after every other one (342 pairs here).
+   - *Take the pace from the original*: 60 ticks of the walker's fight take the SNES 104 frames.
+5. **Checking logic without pictures**: `tools/s9x_play.cpp` (snes9x as a library) saves the machine at a pass of the main loop and the memory N
+   ticks later; the Falcon program loads the state, runs N ticks and dumps its memory (`falcon/s2_rt.s`, `tools/s2_ticks.py`). What differed for
+   good reasons: bytes below the stack pointer, the sound mailbox, and a counter fed by the SNES's sprite-overflow flag (`$213E`).
+
+Status here: (1) **not yet in this copy**, but this port's translated code has no such operand (51,148 instructions looked at), as the reference audit of 2026-09-25 found too. (2) not taken over; this emitter is an older branch, so it is more than a copy.

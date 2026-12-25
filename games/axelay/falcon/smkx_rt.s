@@ -35,11 +35,18 @@
 	endif
 	xdef	rt_vid_planes,rt_m7_route,rt_snapdue
 	xdef	smkx_oklab
+	ifne	SMKX_S2
+	xdef	rt_vt_dirty
+	endif
 	xdef	rt_vram,rt_vram_r,rt_cgram,rt_oam,rt_sram,rt_io_start,rt_irqlog,rt_nirqlog
 	xdef	rt_cgram_start,rt_noamseg,rt_oamseg
 	xdef	rt_bgofs_start,rt_m7_start,rt_m7ofs_start,rt_back,rt_screen
 
 	xdef	rt_rb,rt_rw,rt_wb,rt_ww,rt_iorb,rt_iorw,rt_iowb,rt_ioww
+	xdef	rt_w211b,rt_w211c,rt_mpy
+	xdef	rt_w2115,rt_w2116w,rt_w2102w,rt_w2121,rt_w420b
+	xdef	rt_w210d,rt_w210e,rt_w210f,rt_w2110,rt_w2111,rt_w2112,rt_w2113,rt_w2114
+	xdef	rt_w211d,rt_w211e,rt_w211f,rt_w2120
 	xdef	rt_pages_r,rt_pages_w,rt_nmitimen,rt_logging,rt_r2180,rt_w2180,rt_dbr,rt_lotab,rt_hitab
 	xdef	rt_setdbr,rt_bit8,rt_bit16,rt_mvn,rt_mvp,rt_sei,rt_cli,rt_vf
 	xdef	rt_dispatch,rt_probe,rt_trap,rt_unsupported,rt_badtable,rt_badexit,rt_noreturn,rt_tableoob,rt_stackjump
@@ -79,6 +86,15 @@ SMKX_SNAP_FROM	equ	0	; ... from this frame on
 	ifnd	SMKX_LC
 SMKX_LC	equ	0
 	endif
+	ifnd	SMKX_S2
+SMKX_S2	equ	0	; 1: stage 2's harness (falcon/s2_rt.s)
+	endif
+	ifnd	S2_LIVE
+S2_LIVE	equ	0	; 1: and as it is played (falcon/s2_live.s)
+	endif
+	ifnd	S2_PLAY
+S2_PLAY	equ	0	; 1: in the whole game (falcon/s2_play.s)
+	endif
 	ifnd	CT_LZ
 CT_LZ	equ	0	; Chrono Trigger's Gfx_DecompressEntry natively (falcon/ct_lz.s, F030CT's; FF6 has none)
 	endif
@@ -102,8 +118,16 @@ NOTE_CALLER	macro
 ; M7DIRTY: after a VRAM byte write at byte offset d4.l, mark its 256-word
 ; page in the 128-bit bitmap since the render copy (rt_vram_sync).
 ; 68030 bit-field offsets number bits MSB first. Clobbers d4, a0.
+; Stage 2's pictures (src/s2_pic.c) want the 32-byte tile as well.
 M7DIRTY	macro
+	ifne	SMKX_S2
+	bfextu	d4{16:11},d4
+	lea	rt_vt_dirty,a0
+	bfset	(a0){d4:1}
+	lsr.w	#4,d4
+	else
 	bfextu	d4{16:7},d4		; byte offset bits 15..9: page 0..127
+	endif
 	lea	rt_vr_dirty,a0
 	bfset	(a0){d4:1}
 	endm
@@ -606,6 +630,11 @@ rt_vbl:
 .busy:	; The game's NMI is re-entrant: a handler that waits for the next NMI
 	; (Axelay's frame logic runs inside its NMI, and a nested
 	; NMI finds $3C set and only clears it) is given one at the idle mark.
+	; Only when this frame's own NMI has begun: before it (the frame still
+	; copies VRAM, say) the nested one would be the game's frame.  And with
+	; V-blanks let through: it may wait for one itself.
+	tst.b	rt_in_nmi
+	beq.s	.stuck
 	tst.b	rt_idled
 	beq.s	.stuck
 	tst.b	rt_nmitimen
@@ -617,7 +646,9 @@ rt_vbl:
 	bsr	rt_entry_regs
 	subq.l	#4,a6
 	move.b	rt_vf,-(sp)
+	move.w	#$2300,sr
 	jsr	smkx_nmi
+	move.w	#$2400,sr
 	move.b	(sp)+,rt_vf
 	st	rt_rdnmi
 	movem.l	(sp)+,d0-d7/a0-a6
@@ -631,7 +662,7 @@ rt_vbl:
 	bsr	rt_print
 	move.l	(sp)+,a0
 	bsr	rt_status
-	bra.s	.chain
+	bra	.chain
 
 ;---------------------------------------------------------------------------
 ; Render work in the game's idle time. Composing a frame (planning it for
@@ -757,6 +788,12 @@ rt_render_poll:
 	jsr	smkx_render_poll	; bit 0: present, bit 1: ask
 	addq.l	#4,sp
 	move.l	d0,d7
+	ifne	SMKX_S2*S2_PLAY
+	tst.b	s2_want
+	beq.s	.nw
+	bclr	#1,d7			; stage 2 waits for the machine: nothing new (s2_play.s)
+.nw:
+	endif
 	btst	#0,d7
 	beq.s	.noflip
 	bsr	rt_flip
@@ -1055,7 +1092,9 @@ rt_frame:
 	bsr	rt_entry_regs
 	subq.l	#4,a6
 	move.b	rt_vf,-(sp)		; the interrupted code's 65816 V (RTI)
+	st	rt_in_nmi
 	jsr	smkx_nmi
+	sf	rt_in_nmi
 	move.b	(sp)+,rt_vf
 	; The V-blank flag stands for the main loop again: on the SNES a poll
 	; (LDA $4210 : BPL) sees it set before the NMI is taken, although the
@@ -1865,6 +1904,168 @@ rt_iowb:
 	move.w	(sp)+,ccr
 	rts
 
+; Direct entries for the registers a game writes every V-blank (tools/smkx/
+; emit.py, DIRECT_B and DIRECT_W): what rt_io_write's handlers do, without
+; the dispatch. d6 = the value; d6, a0 and a1 are scratch and N, Z and the 68k C
+; are lost, everything else is kept - X too, which holds the 65816 carry, so
+; nothing here adds, subtracts or shifts. While an IRQ runs (rt_logging) they
+; take the long way, which logs the write. tools/emit_tests.py runs this block
+; up to its end mark against a model.
+DIRECT	macro				; register, rt_iowb or rt_ioww
+	tst.b	rt_logging
+	beq.s	.go\@
+	movea.w	#\1,a0
+	bra	\2
+.go\@:
+	endm
+
+rt_w2115:
+	DIRECT	$2115,rt_iowb
+	move.b	d6,rt_io+$115
+	smi	rt_vminc_high
+	andi.w	#3,d6
+	move.b	(vminc_table,d6.w),d6
+	move.w	d6,rt_vminc
+	rts
+rt_w2116w:
+	DIRECT	$2116,rt_ioww
+	move.w	d6,rt_vmadd
+	ror.w	#8,d6
+	move.w	d6,rt_io+$116
+	rts
+rt_w2102w:
+	DIRECT	$2102,rt_ioww
+	ror.w	#8,d6
+	move.w	d6,rt_io+$102
+	ror.w	#8,d6
+	andi.w	#$1ff,d6
+	movea.w	d6,a0
+	lea	(0,a0,d6.w),a0
+	move.w	a0,rt_oamadd
+	rts
+rt_w2121:
+	DIRECT	$2121,rt_iowb
+	move.b	d6,rt_io+$121
+	andi.w	#$ff,d6
+	movea.w	d6,a0
+	lea	(0,a0,d6.w),a0
+	move.w	a0,rt_cgadd
+	sf	rt_cgflip
+	rts
+rt_w420b:
+	move.b	d6,rt_io+$220b
+	move.w	ccr,-(sp)
+	bsr	rt_dma
+	move.w	(sp)+,ccr
+	rts
+
+DIRBGH	macro				; register, 4 * layer
+rt_w\1:
+	DIRECT	$\1,rt_iowb
+	move.b	d6,rt_io+$\1-$2000
+	movea.l	d7,a0
+	movea.l	d4,a1
+	move.b	rt_bgofs+\2,d7		; the old high byte's three bits stay
+	andi.b	#7,d7
+	moveq	#-8,d4
+	and.b	rt_bgold,d4
+	or.b	d4,d7
+	move.b	d7,rt_bgofs+\2+1
+	move.b	d6,rt_bgofs+\2
+	move.b	d6,rt_bgold
+	ifeq	\2
+	move.b	rt_m7old,rt_m7ofs+1
+	move.b	d6,rt_m7ofs
+	move.b	d6,rt_m7old
+	endif
+	move.l	a1,d4
+	move.l	a0,d7
+	rts
+	endm
+DIRBGV	macro
+rt_w\1:
+	DIRECT	$\1,rt_iowb
+	move.b	d6,rt_io+$\1-$2000
+	move.b	rt_bgold,rt_bgofs+\2+3
+	move.b	d6,rt_bgofs+\2+2
+	move.b	d6,rt_bgold
+	ifeq	\2
+	move.b	rt_m7old,rt_m7ofs+3
+	move.b	d6,rt_m7ofs+2
+	move.b	d6,rt_m7old
+	endif
+	rts
+	endm
+DIRM7	macro				; register, its place in rt_m7
+rt_w\1:
+	DIRECT	$\1,rt_iowb
+	move.b	d6,rt_io+$\1-$2000
+	move.b	rt_m7old,rt_m7+\2+1
+	move.b	d6,rt_m7+\2
+	move.b	d6,rt_m7old
+	rts
+	endm
+	DIRBGH	210d,0
+	DIRBGV	210e,0
+	DIRBGH	210f,4
+	DIRBGV	2110,4
+	DIRBGH	2111,8
+	DIRBGV	2112,8
+	DIRBGH	2113,12
+	DIRBGV	2114,12
+	DIRM7	211d,4
+	DIRM7	211e,6
+	DIRM7	211f,8
+	DIRM7	2120,10
+; End of the direct entries.
+
+; Direct entries for the mode 7 multiplier's factors: rt_io_write's .m7a and
+; .m7b without the register dispatch (Axelay multiplies a sine by a speed
+; for every shot, with STA $211B twice and STA $211C). d6 = the byte; every
+; register and the CCR are kept. The product (rt_mpy) is read in place.
+rt_w211b:
+	move.w	ccr,-(sp)
+	tst.b	rt_logging		; an IRQ's writes are logged: the long way
+	bne.s	.log
+	movem.l	d6-d7,-(sp)
+	move.b	d6,rt_io+$11b
+	lsl.w	#8,d6
+	move.b	rt_m7old,d6		; write-twice: the new byte on top
+	move.b	3(sp),rt_m7old
+	move.w	d6,rt_m7a
+	move.w	d6,rt_m7
+	move.b	rt_m7b,d7
+	ext.w	d7
+	muls.w	d7,d6
+	move.l	d6,rt_mpy
+	movem.l	(sp)+,d6-d7
+	move.w	(sp)+,ccr
+	rts
+.log:	move.w	(sp)+,ccr
+	movea.w	#$211b,a0
+	bra	rt_iowb
+rt_w211c:
+	move.w	ccr,-(sp)
+	tst.b	rt_logging
+	bne.s	.log
+	movem.l	d6-d7,-(sp)
+	move.b	d6,rt_io+$11c
+	move.b	d6,rt_m7b
+	move.b	d6,d7
+	ext.w	d7
+	lsl.w	#8,d6
+	move.b	rt_m7old,d6
+	move.b	3(sp),rt_m7old
+	move.w	d6,rt_m7+2
+	muls.w	rt_m7a,d7
+	move.l	d7,rt_mpy
+	movem.l	(sp)+,d6-d7
+	move.w	(sp)+,ccr
+	rts
+.log:	move.w	(sp)+,ccr
+	movea.w	#$211c,a0
+	bra	rt_iowb
+
 ; Direct entries for the WRAM data port ($2180), byte accesses: rt_io_write's
 ; and rt_io_read's .wmdata without the register dispatch. d6 = value (write) or
 ; result (read); every other register and the CCR are kept.
@@ -2357,7 +2558,36 @@ rt_cli:	sf	rt_iflag
 ; Binary search of smkx_dispatch (key = context << 24 | address).
 
 rt_dispatch:
+	; A direct-mapped cache in front of the search (a pointer dispatch runs
+	; thousands of times a second, always to the same few handlers). A slot
+	; is (address << 8 | context, handler), written with one movem: the VBL
+	; runs translated code that dispatches too, and an interrupt never splits
+	; an instruction. The target's low ten bits pick the slot.
 	move.w	ccr,-(sp)
+	movem.l	d7/a1,-(sp)
+	move.l	a0,d7
+	lsl.l	#8,d7
+	move.b	d6,d7
+	bfextu	d7{14:10},d6
+	ifne	DCACHE_SLOTS-1024
+	fail	"rt_dispatch: the slot is ten bits"
+	endif
+	lea	(rt_dcache,d6.l*8),a1
+	cmp.l	(a1)+,d7
+	bne.s	.search0
+	movea.l	(a1),a0
+	ifne	SMKX_DIAG
+	movem.l	d4-d5,-(sp)
+	ror.l	#8,d7			; .history's key
+	bsr	.history
+	movem.l	(sp)+,d4-d5
+	endif
+	movem.l	(sp)+,d7/a1
+	move.w	(sp)+,ccr
+	rts
+.search0:
+	move.b	d7,d6			; the context again
+	movem.l	(sp)+,d7/a1
 	movem.l	d4-d5/d7/a1,-(sp)
 	move.l	a0,d7
 	andi.l	#$ffffff,d7
@@ -2365,28 +2595,7 @@ rt_dispatch:
 	move.b	d6,d4
 	ror.l	#8,d4
 	or.l	d4,d7			; key
-	; A direct-mapped cache in front of the search (a pointer dispatch runs
-	; thousands of times a second, always to the same few handlers). A slot
-	; is (key, handler), written with one movem: the VBL runs translated code
-	; that dispatches too, and an interrupt never splits an instruction.
-	move.l	d7,d6
-	lsr.l	#8,d6
-	eor.l	d7,d6
-	andi.w	#DCACHE_SLOTS-1,d6
-	lsl.w	#3,d6			; slot offset
-	lea	rt_dcache,a1
-	cmp.l	(a1,d6.w),d7
-	bne.s	.search0
-	movea.l	4(a1,d6.w),a0
-	ifne	SMKX_DIAG
-	bsr	.history
-	endif
-	movem.l	(sp)+,d4-d5/d7/a1
-	move.w	(sp)+,ccr
-	rts
-.search0:
 	moveq	#0,d4			; lo
-	move.l	d6,-(sp)		; the slot to fill
 	lea	smkx_dispatch,a1
 	move.l	#smkx_dispatch_count,d5	; hi (exclusive)
 .search:
@@ -2407,9 +2616,10 @@ rt_dispatch:
 	bra.s	.search
 .hit:	addq.l	#4,sp
 	movea.l	4(a1,d6.l),a0
-	move.l	(sp)+,d4		; fill the cache slot
-	lea	rt_dcache,a1
-	movem.l	d7/a0,(a1,d4.w)
+	rol.l	#8,d7			; fill the cache slot
+	bfextu	d7{14:10},d4
+	movem.l	d7/a0,(rt_dcache,d4.l*8)
+	ror.l	#8,d7
 	ifne	SMKX_DIAG
 	bsr	.history
 	endif
@@ -2431,7 +2641,7 @@ rt_dispatch:
 	move.w	d5,10(a1,d4.w)
 	rts
 	endif
-.missp:	addq.l	#4,sp
+.missp:
 .miss:	move.l	d7,rt_fault_arg
 	move.l	18(sp),rt_io_caller	; the translated dispatch site
 	lea	msg_dispatch,a0
@@ -2503,21 +2713,43 @@ rt_badtable:
 ; rt_stackjump (F030SMW2): an RTS/RTL to a table entry the routine pushed.
 ; d6.l = bank:address the RTS goes to, a0 = the site's table (dc.w count,
 ; then dc.l address,label), (sp) = the 65816 site, d5 = the CCR to restore.
+; The last answers are kept, 128 of them by the target's low bits: (target,
+; the site's table, label), written with one movem. Axelay copies parts of
+; rows and columns by jumping into unrolled loops.
 rt_stackjump:
+	move.w	d6,d7
+	andi.l	#127,d7
+	lsl.w	#4,d7
+	lea	(rt_sjcache,d7.l),a1
+	cmp.l	(a1)+,d6
+	bne.s	.find
+	cmpa.l	(a1)+,a0
+	bne.s	.find
+	movea.l	(a1),a0
+	addq.l	#4,sp
+	move.w	d5,ccr
+	jmp	(a0)
+.find:	move.l	a0,-(sp)		; the table
 	move.w	(a0)+,d7
 	bra.s	.next
 .cmp:	cmp.l	(a0)+,d6
 	beq.s	.hit
 	addq.l	#4,a0
 .next:	dbra	d7,.cmp
+	addq.l	#4,sp
 	move.l	d6,rt_fault_arg
 	move.l	(sp),rt_io_caller
 	lea	msg_stackjump,a0
 	bra	rt_fatal_arg
-.hit:	addq.l	#4,sp
-	movea.l	(a0),a0
+.hit:	movea.l	(a0),a1			; the label
+	movea.l	(sp)+,a0
+	move.w	d6,d7
+	andi.l	#127,d7
+	lsl.w	#4,d7
+	movem.l	d6/a0-a1,(rt_sjcache,d7.l)
+	addq.l	#4,sp
 	move.w	d5,ccr
-	jmp	(a0)
+	jmp	(a1)
 rt_badexit:				; (sp) = the 65816 call site, a0 = exit id
 	move.l	a0,rt_fault_arg
 	move.l	(sp),rt_io_caller
@@ -3029,6 +3261,7 @@ rt_io_write:
 	sf	rt_cgflip
 	bra	.out
 .cgdata:
+	st	rt_cg_new
 	not.b	rt_cgflip
 	beq.s	.cghigh
 	move.b	d6,rt_cglatch
@@ -3259,7 +3492,25 @@ rt_m7_mark:
 	andi.w	#$7fff,d6
 	sub.l	d2,d7
 	bgt.s	.pg
-.x:	movem.l	(sp)+,d2/d6-d7/a0
+.x:
+	ifne	SMKX_S2			; and the 32-byte tiles
+	move.w	d4,d6
+	move.l	d3,d7
+	lsr.l	#1,d7
+	beq.s	.tx
+	lea	rt_vt_dirty,a0
+	moveq	#15,d2
+	and.w	d6,d2
+	add.l	d2,d7			; from the first tile's first word
+	bfextu	d6{17:11},d6
+.t:	bfset	(a0){d6:1}
+	addq.w	#1,d6
+	andi.w	#$7ff,d6
+	subi.l	#16,d7
+	bgt.s	.t
+.tx:
+	endif
+	movem.l	(sp)+,d2/d6-d7/a0
 	rts
 
 ; rt_vram_sync: the render copy of VRAM (rt_vram_r) takes the pages the
@@ -3322,6 +3573,93 @@ rt_vram_step:
 	add.w	d4,rt_vmadd
 	andi.w	#$7fff,rt_vmadd
 	rts
+
+	ifne	SMKX_S2
+; Whole tiles from a3 to VRAM word d4 (a multiple of 16), d5.l words (too):
+; compared, and copied and marked where they differ. d4 = behind them.
+; Scratch d5-d7/a0/a3/a4.
+rt_vt_tiles:
+	lea	rt_vram,a4
+	moveq	#0,d6
+	move.w	d4,d6
+	lea	(a4,d6.l*2),a0
+	lsr.w	#4,d6			; the tile
+	add.w	d5,d4
+	andi.w	#$7fff,d4
+	lsr.l	#4,d5			; how many
+	lea	rt_vt_dirty,a4
+	bra	.vtn
+.vt:	cmpm.l	(a3)+,(a0)+
+	bne.s	.vd0
+	cmpm.l	(a3)+,(a0)+
+	bne.s	.vd1
+	cmpm.l	(a3)+,(a0)+
+	bne.s	.vd2
+	cmpm.l	(a3)+,(a0)+
+	bne.s	.vd3
+	cmpm.l	(a3)+,(a0)+
+	bne.s	.vd4
+	cmpm.l	(a3)+,(a0)+
+	bne.s	.vd5
+	cmpm.l	(a3)+,(a0)+
+	bne.s	.vd6
+	cmpm.l	(a3)+,(a0)+
+	bne.s	.vd7
+	addq.w	#1,d6
+	dbra	d5,.vt
+	rts
+.vd7:	move.l	-4(a3),-4(a0)
+	bra.s	.vc7
+.vd6:	move.l	-4(a3),-4(a0)
+	bra.s	.vc6
+.vd5:	move.l	-4(a3),-4(a0)
+	bra.s	.vc5
+.vd4:	move.l	-4(a3),-4(a0)
+	bra.s	.vc4
+.vd3:	move.l	-4(a3),-4(a0)
+	bra.s	.vc3
+.vd2:	move.l	-4(a3),-4(a0)
+	bra.s	.vc2
+.vd1:	move.l	-4(a3),-4(a0)
+	bra.s	.vc1
+.vd0:	move.l	-4(a3),-4(a0)
+	move.l	(a3)+,(a0)+
+.vc1:	move.l	(a3)+,(a0)+
+.vc2:	move.l	(a3)+,(a0)+
+.vc3:	move.l	(a3)+,(a0)+
+.vc4:	move.l	(a3)+,(a0)+
+.vc5:	move.l	(a3)+,(a0)+
+.vc6:	move.l	(a3)+,(a0)+
+.vc7:	bfset	(a4){d6:1}
+	moveq	#0,d7			; BFSET takes the whole register
+	move.w	d6,d7
+	lsr.w	#4,d7
+	bset	#11,d7			; rt_vr_dirty follows rt_vt_dirty
+	bfset	(a4){d7:1}
+	addq.w	#1,d6
+.vtn:	dbra	d5,.vt
+	rts
+
+; d7 + 1 words from a3 to VRAM from word d4 on, d2 apart, the same way (rt_vram
+; in a4). d4 = behind them. Scratch d5-d7/a0/a3.
+rt_vt_step:
+	moveq	#0,d5
+	lea	rt_vt_dirty,a0
+.vpt:	move.w	d4,d5
+	move.w	(a3)+,d6
+	cmp.w	(a4,d5.l*2),d6
+	beq.s	.vps
+	move.w	d6,(a4,d5.l*2)
+	lsr.w	#4,d5
+	bfset	(a0){d5:1}
+	lsr.w	#4,d5
+	bset	#11,d5
+	bfset	(a0){d5:1}
+.vps:	add.w	d2,d4
+	andi.w	#$7fff,d4
+	dbra	d7,.vpt
+	rts
+	endif
 
 ; General DMA: d6.b = channel mask written to $420B.
 ; A-bus to B-bus transfers from host memory (an incrementing source that
@@ -3433,16 +3771,29 @@ rt_dma:
 	; The usual upload: word increment 1, incrementing source, no wrap at
 	; $8000: the words land in order, a straight copy of long words.
 	cmpa.w	#1,a1
-	bne.s	.vp
+	bne	.vp
 	cmpi.w	#1,d2
-	bne.s	.vp
+	bne	.vp
 	move.l	d7,d5
 	addq.l	#1,d5			; pairs
 	moveq	#0,d6
 	move.w	d4,d6
 	add.l	d5,d6
 	cmpi.l	#$8000,d6
-	bhi.s	.vp
+	bhi	.vp
+	ifne	SMKX_S2
+	; Whole tiles, for stage 2: compared, and copied and marked where they
+	; differ.  Most uploads are what is there already.
+	move.w	d4,d6
+	or.w	d5,d6
+	andi.w	#15,d6
+	bne	.vpart
+	bsr	rt_vt_tiles
+.vdone:	move.w	d4,rt_vmadd		; everything is marked
+	addq.l	#2,sp
+	bra	.dmadone
+.vpart:
+	endif
 	moveq	#0,d6
 	move.w	d4,d6
 	add.l	d6,d6
@@ -3452,14 +3803,39 @@ rt_dma:
 	move.l	d5,d6
 	lsr.l	#1,d6			; long words
 	bra.s	.vfl
+.vf8:	move.l	(a3)+,(a0)+
+	move.l	(a3)+,(a0)+
+	move.l	(a3)+,(a0)+
+	move.l	(a3)+,(a0)+
+	move.l	(a3)+,(a0)+
+	move.l	(a3)+,(a0)+
+	move.l	(a3)+,(a0)+
+	move.l	(a3)+,(a0)+
+.vfl:	subq.l	#8,d6
+	bpl.s	.vf8
+	addq.l	#7,d6
+	bmi.s	.vfd
 .vfc:	move.l	(a3)+,(a0)+
-.vfl:	subq.l	#1,d6
-	bpl.s	.vfc
+	dbra	d6,.vfc
+.vfd:
 	btst	#0,d5
 	beq	.vend
 	move.w	(a3)+,(a0)+
 	bra	.vend
 .vp:	moveq	#0,d5
+	cmpa.w	#1,a1			; words from an incrementing source (a column)
+	bne.s	.vpb
+	ifne	SMKX_S2
+	bsr	rt_vt_step
+	bra	.vdone
+	endif
+.vpw:	move.w	d4,d5
+	move.w	(a3)+,(a4,d5.l*2)
+	add.w	d2,d4
+	andi.w	#$7fff,d4
+	dbra	d7,.vpw			; at most 32,768 pairs
+	bra.s	.vend
+.vpb:	moveq	#0,d5
 	move.w	d4,d5
 	add.l	d5,d5
 	move.b	(a3),(a4,d5.l)
@@ -3469,7 +3845,7 @@ rt_dma:
 	add.w	d2,d4
 	andi.w	#$7fff,d4
 	subq.l	#1,d7
-	bpl.s	.vp
+	bpl.s	.vpb
 .vend:	move.w	d4,rt_vmadd
 	move.w	(sp)+,d7		; mark every Mode 7 page between first and last word
 	move.w	d4,d5
@@ -3544,6 +3920,27 @@ rt_dma:
 	tst.b	d0
 	bne.s	.cb			; a low byte is latched already
 	addq.l	#1,d7			; bytes
+	move.w	d4,d2			; long words up to the end of CGRAM
+	andi.w	#$1fe,d2
+	lea	(a4,d2.w),a0
+	move.w	#$200,d6
+	sub.w	d2,d6
+	ext.l	d6
+	cmp.l	d6,d7
+	bhi.s	.cbp			; it wraps: colour by colour
+	move.l	d7,d2
+	lsr.l	#2,d2
+	beq.s	.cbp
+.cbf:	move.l	(a3)+,d6
+	andi.l	#$ff7fff7f,d6
+	move.l	d6,(a0)+
+	subq.l	#1,d2
+	bne.s	.cbf
+	move.b	-2(a3),d1		; the latch holds the last low byte
+	move.l	d7,d2
+	andi.l	#$fffffffc,d2
+	add.w	d2,d4
+	sub.l	d2,d7
 .cbp:	subq.l	#2,d7			; no IRQ logs them: pairs as colour words
 	bmi.s	.cbq
 	move.w	d4,d2
@@ -3573,7 +3970,8 @@ rt_dma:
 	addq.w	#2,d4
 .cbn:	subq.l	#1,d7
 	bpl.s	.cb
-.cbd:	move.w	d4,rt_cgadd
+.cbd:	st	rt_cg_new
+	move.w	d4,rt_cgadd
 	move.b	d0,rt_cgflip
 	move.b	d1,rt_cglatch
 	move.b	-1(a3),rt_io+$122	; the port's shadow: the last byte
@@ -3601,11 +3999,16 @@ rt_dma:
 	lea	(a4,d4.w),a0
 	add.w	d1,d4
 	move.b	-2(a3,d1.l),d0		; the latch holds the last pair's first byte
-	lsr.l	#1,d1
-	subq.l	#1,d1
-.obw:	move.b	(a3)+,(a0)+
-	move.b	(a3)+,(a0)+
+	lsr.w	#2,d1			; long words, then a last pair (X, C)
+	move.w	ccr,-(sp)
+	subq.w	#1,d1
+	bmi.s	.obp
+.obw:	move.l	(a3)+,(a0)+
 	dbra	d1,.obw
+.obp:	move.w	(sp)+,ccr
+	bcc.s	.obq
+	move.w	(a3)+,(a0)+
+.obq:
 	andi.w	#$3ff,d4
 .obrest:
 	subq.l	#1,d7
@@ -4008,6 +4411,7 @@ rt_print_hex8:
 	include	'smkx_lcput.s'
 	endif
 	include	'smkx_m7dsp.s'
+	include	's2_nat.s'		; Axelay's hot routines (tools/smkx/natives.txt)
 
 	section	text,code
 rt_text_end:
@@ -4104,6 +4508,15 @@ msg_ramcode:		dc.b	"SMKX WRAM code: unsupported opcode << 24 | WRAM address $",0
 msg_plpwidth:		dc.b	"SMKX PLP pulled widths no successor covers, P = $",0
 	even
 
+	ifne	SMKX_S2
+	include	"s2_rt.s"		; stage 2 on its own (Makefile AXLX_S2)
+	else
+	section	text,code
+	xdef	rt_mark_s2
+rt_mark_s2:
+	rts
+	section	data,data
+	endif
 	include	"smkx_info.s"		; the info screen; the player's ROM, read at startup
 smkx_oklab:				; BGR555 -> OKLab (tools/smkx/oklab.py)
 	incbin	"oklab555.bin"
@@ -4211,6 +4624,7 @@ rt_in_frame:	ds.b	1
 rt_nmitimen:	ds.b	1
 rt_rdnmi:	ds.b	1
 rt_idled:	ds.b	1	; the main loop waited since the last game frame
+rt_in_nmi:	ds.b	1	; the frame is inside its NMI (rt_vbl's .busy)
 rt_gameframe:	ds.b	1	; this VBL runs the game's IRQs and NMI
 	even
 rt_lag:		ds.w	1	; VBLs since the last game frame
@@ -4228,13 +4642,16 @@ rt_m7old:	ds.b	1
 rt_m7b:		ds.b	1
 rt_bgold:	ds.b	1
 rt_hexbuf:	ds.b	10
-	even
+	cnop	0,16
 rt_banksys:	ds.b	256
 rt_lotab:	ds.l	256
 rt_hitab:	ds.l	256
 rt_io:		ds.b	$6000		; shadows of $2000-$7FFF
 rt_vram:	ds.b	$10000
 rt_vram_r:	ds.b	$10000	; the renderer's copy (rt_vram_sync)
+	ifne	SMKX_S2
+rt_vt_dirty:	ds.b	256	; its 2048 tiles of 32 bytes, likewise (src/s2_pic.c clears them)
+	endif
 rt_vr_dirty:	ds.b	16	; 128 page bits, MSB first, written since the last sync
 rt_cgram:	ds.b	512
 rt_oam:		ds.b	544
@@ -4254,6 +4671,7 @@ rt_shist_at:	ds.w	1
 rt_shist:	ds.b	16*12
 rt_dhist:	ds.b	16*12
 rt_dcache:	ds.l	2*DCACHE_SLOTS
+rt_sjcache:	ds.l	4*128
 rt_dreg:	ds.w	1		; D, as TCD and PLD set it
 rt_dbr:		ds.b	1		; the data bank, as rt_setdbr set it
 rt_lastp:	ds.b	1		; P as the last PLP from below a frame pulled it

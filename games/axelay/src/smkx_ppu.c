@@ -111,6 +111,10 @@ int smkx_ppu_boot(int kernel)
     return 1;
 }
 
+void smkx_ppu_lost(void)                    /* another program is in the DSP (falcon/s2_play.s) */
+{
+    loaded = -1;
+}
 int smkx_ppu_loaded(void)
 {
     return loaded;

@@ -9,3 +9,6 @@
 # the render work there (rt_mark_idle, falcon/smkx_rt.s) until the next VBL,
 # and gives the game its NMI once per pass (SMKX_SYNC).
 # Axelay: empty until the program is analysed (ROADMAP.md).
+# The main loop's pass: the stage 2 harness takes over here (falcon/s2_rt.s;
+# an empty call in every other build).
+$008CF2 s2

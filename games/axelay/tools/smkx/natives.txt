@@ -3,4 +3,33 @@
 # at the context's RTL, or declines and the translated routine runs.
 # One "$BBAAAA $RRRRRR name" per line: the entry, the routine's RTL, the name.
 # None yet for FF6 (F030CT's LZ decompressor, falcon/ct_lz.s, is CT's).
-# Axelay: empty until the program is analysed (ROADMAP.md).
+# Axelay (falcon/s2_nat.s): the sprite emitters and the shots' hits, a third of
+# the walker's tick before.
+$02AFC8 $02B021 obtab
+$02B034 $02B07C oblistt
+$02B08B $02B0BF obonet1
+$02B0CA $02B0F9 obmid1
+$02B143 $02B190 oblist
+$02B19B $02B1D0 obone1
+$02B232 $02B267 obonet0
+$02B272 $02B29F obmid0
+$02B276 $02B29F obmid0p
+$02B2B2 $02B2CA oblist0
+$02B2CB $02B301 obone0
+$02B2CF $02B301 obone0p
+$00E426 $00E55C hits
+# In the middle of a routine: "$BBAAAA > EXITS name". The translation goes to
+# rt_mid_<name>, which leaves through one of the exits (addresses in the same
+# routine, in the same widths and stack depth). Copies of the code in other
+# procedures are hooked too: the object loops' ends lie behind every handler.
+$02BE81 > $02BE8C,$02BE5B objs
+$02C4F1 > $02C4FC,$02C4CB shots
+$029B3C > $029B4B,$029954 parts
+$00ABE0 > $00ABD2,$00ABE4 vqueue
+$00C549 $00C624 gather
+$009695 $009705 upload
+# The same with an 8-bit accumulator at the entry and the exits: "name:m8".
+# Loading a piece of music (falcon/s2_nat.s): unpacking up to 128 bytes, sending them, sending bytes that are not packed.
+$0086D7 > $0086CF,$0086D1,$0086D9 munpack:m8
+$008616 > $00862F,$008618 msend:m8
+$00857D > $008596,$00857F mraw:m8

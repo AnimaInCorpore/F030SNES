@@ -101,6 +101,91 @@ void smkx_apu_write(unsigned port, unsigned v)
     }
 }
 
+/* The boot ROM's receive loop as a driver carries it in its own code (Axelay's at $1AB9):
+ *   w: MOV Y,$F4 / BNE w / l: CMP Y,$F4 / BNE x / MOV A,$F5 / MOV $F4,Y / MOV [d]+Y,A / INC Y / BNE l
+ *   INC d+1 / BRA l / x: ...
+ * Returns l when the SPC700 is in it, else 0; *d is the pointer's address. */
+static unsigned driver_loop(unsigned *d)
+{
+    static const uint8_t code[25] = {
+        0xEC, 0xF4, 0, 0xD0, 0xFB, 0x5E, 0xF4, 0, 0xD0, 0x0F, 0xE5, 0xF5, 0, 0xCC, 0xF4, 0,
+        0xD7, 0, 0xFC, 0xD0, 0xF0, 0xAB, 0, 0x2F, 0xEC };
+    static unsigned at;             /* where it was the last time */
+    const uint8_t *ram = spc.ram;
+    unsigned pc = spc.pc, w = at;
+    if (!w || pc < w || pc > w + 25) {
+        for (w = pc < 28 ? 0 : pc - 28; w <= pc && w < 0xFF00; w++)
+            if (ram[w] == 0xEC && ram[w + 1] == 0xF4 && ram[w + 5] == 0x5E)
+                break;
+        if (w > pc || w >= 0xFF00)
+            return 0;
+    }
+    for (unsigned i = 0; i < sizeof code; i++)
+        if (ram[w + i] != code[i] && i != 17 && i != 22)
+            return 0;
+    if (ram[w + 22] != (uint8_t)(ram[w + 17] + 1) || (spc.psw & 0x20))
+        return 0;                   /* (P: the direct page is at 0) */
+    at = w;
+    *d = ram[w + 17];
+    return w + 5;
+}
+
+/* A game's loop that sends n bytes with the boot protocol (value to port 1, its number to
+ * port 0, wait for the echo), all at once; number: the first one's.  To the boot ROM as it is
+ * modelled here, or to a driver that waits in a copy of its loop.  Returns how many went that
+ * way: fewer when the SPC700 is not (or no longer) in that protocol. */
+uint32_t smkx_apu_upload(const uint8_t *from, uint32_t n, uint32_t number)
+{
+    uint32_t i = 0;
+    unsigned d, loop;
+    if (busy || !n || ECHOING)
+        return 0;
+    if (spc.mode == SPC_IPL_FIRST && !(number & 0xFF))
+        spc.mode = SPC_IPL_XFER;
+    if (spc.mode == SPC_IPL_XFER) {
+        for (; i < n && (uint8_t)(number + i) == spc.ipl_y; i++) {
+            spc.ram[(uint16_t)(spc.ipl_addr + spc.ipl_y)] = from[i];
+            if (!++spc.ipl_y)
+                spc.ipl_addr += 0x100;
+        }
+    } else if (spc.mode == SPC_RUN && !spc.stopped && (loop = driver_loop(&d)) != 0) {
+        /* it has echoed the byte before, but may still have to store it */
+        for (unsigned k = 0; k < 16 && spc.pc != loop && spc.pc != loop - 5; k++)
+            advance(1);
+        if (spc.pc == loop - 5 && !(number & 0xFF)) {   /* the first of a block */
+            spc.y = 0;
+            spc.pc = (uint16_t)loop;
+        }
+        if (spc.pc != loop || spc.y != (uint8_t)number)
+            return 0;
+        busy = 1;                   /* (no SPC700 time from a VBL meanwhile) */
+        unsigned to = spc.ram[d] | spc.ram[d + 1] << 8, y = spc.y;
+        for (; i < n; i++) {
+            unsigned a = (uint16_t)(to + y);
+            if (a - 0xF0 < 0x10 || a - (loop - 5) < 64 || a - d < 2)
+                break;              /* registers, the loop itself, its pointer: byte by byte */
+            spc.ram[a] = from[i];
+            if (++y == 0x100) {
+                y = 0;
+                to += 0x100;
+            }
+        }
+        if (i) {
+            spc.ram[d + 1] = (uint8_t)(to >> 8);
+            spc.y = (uint8_t)y;
+            spc.a = from[i - 1];
+        }
+        busy = 0;
+    }
+    if (i) {
+        spc.in[1] = from[i - 1];
+        spc.in[0] = spc.out[0] = (uint8_t)(number + i - 1);
+        poll_cycles = PER_ACCESS;
+        poll_port = -1;
+    }
+    return i;
+}
+
 /* The ports 1-3 as bytes (spc_cpu_write/read only store and load them):
  * the 65816's WRAM port trick at $217F (falcon/smkx_rt.s) passes port 3
  * inline, a side effect and not a poll, so without SPC700 time. */
@@ -133,6 +218,10 @@ void smkx_apu_dump(void)
     rt_cprint(" pc/a/x/y/sp/psw ");
     rt_cprint_hex((uint32_t)spc.pc << 16 | spc.a << 8 | spc.x);
     rt_cprint_hex((uint32_t)spc.y << 24 | spc.sp << 16 | spc.psw << 8 | spc.mode);
+    uint32_t sum = 0;
+    for (unsigned i = 0; i < sizeof spc.ram; i++) sum = (sum << 1 | sum >> 31) + spc.ram[i];
+    rt_cprint(" ram sum ");
+    rt_cprint_hex(sum);
     rt_cprint(" control/targets ");
     rt_cprint_hex((uint32_t)spc.control << 24 | spc.target[0] << 16 | spc.target[1] << 8 | spc.target[2]);
     rt_cprint("\n");

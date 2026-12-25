@@ -31,6 +31,7 @@ def main() -> int:
     ap.add_argument("--program", type=Path, default=PROGRAM)
     ap.add_argument("--tag", default="hatari", help="prefix of the log, trace and FIFO files")
     ap.add_argument("--grep", default="SMKX", help="print log lines containing this")
+    ap.add_argument("--shots", default="", help="V-blank numbers, comma separated: a screenshot at each, TAG-NNN.png")
     args = ap.parse_args()
     hatari = next((h for h in (HATARI, HATARI.with_suffix(".exe"), UCRT) if h.is_file()), HATARI)   # the same patched build, on Windows
     if not hatari.is_file():
@@ -72,6 +73,14 @@ def main() -> int:
         "--screenshot-dir", str(out), str(program),
     ]
     command[0] = str(hatari)
+    if args.shots:                          # by Hatari's debugger, at breakpoints on its V-blank count
+        cmds = []
+        for v in args.shots.split(","):
+            one = out / f"{args.tag}-shot{v}.ini"
+            one.write_text(f"screenshot {(out / f'{args.tag}-{v}.png').as_posix()}\n")
+            cmds.append(f"b VBL = {v} :once :trace :quiet :file {one.as_posix()}\n")
+        (out / f"{args.tag}-shots.ini").write_text("".join(cmds))
+        command[-1:-1] = ["--parse", str(out / f"{args.tag}-shots.ini")]
     with log.open("w") as err:
         proc = subprocess.Popen(command, cwd=ROOT, stdout=err, stderr=subprocess.STDOUT)
     started = time.monotonic()
@@ -81,6 +90,9 @@ def main() -> int:
             text = trace.read_text(errors="replace") if trace.exists() else ""
             if "Program termination" in text or proc.poll() is not None:
                 status = 0
+                break
+            if log.exists() and "ERROR: Program too large" in log.read_text(errors="replace"):
+                print("the program does not fit into 14 MB", file=sys.stderr)
                 break
             time.sleep(0.5)
         else:

@@ -208,6 +208,7 @@ class Bench:
         class FakeProg:
             procs = {key: p}
             callers = {}
+            tail_entries = {}
             rom = bytes(0x10000)
 
             def decode(self, a, mm8, xx8):
@@ -337,6 +338,16 @@ rt_w2180: move.w ccr,-(sp)
 rt_r2180: move.w ccr,-(sp)
 	addq.l	#1,rt_slow_n
 	move.b	rt_slow_v,d6
+	move.w	(sp)+,ccr
+	rts
+"""
+# the direct entries of single registers (emit.DIRECT_B, DIRECT_W): the value in d6
+for _r in [*range(0x210D, 0x2116), *range(0x211B, 0x2122), 0x420B, 0x102102, 0x102116]:
+    _w = _r >> 20
+    SLOW += f"""rt_w{_r & 0xFFFF:04x}{"w" if _w else ""}: move.w ccr,-(sp)
+	move.l	#${_r & 0xFFFF:x},rt_slow_a0
+	addq.l	#1,rt_slow_n
+	move.{"w" if _w else "b"}	d6,rt_slow_v
 	move.w	(sp)+,ccr
 	rts
 """

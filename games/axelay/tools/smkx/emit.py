@@ -33,7 +33,7 @@ from __future__ import annotations
 from . import analyze
 from . import opcodes as O
 from .analyze import IN, rom_index, INTERRUPT_DISPATCH, dbr_class
-from .liveness import C, Z, N, V, ALL, defs as flag_defs
+from .liveness import C, Z, N, V, ALL, AL, AR, XR, YR, REGS, defs as flag_defs
 
 X68 = {C: 0x10, Z: 0x04, N: 0x08, V: 0x02}
 
@@ -77,7 +77,7 @@ CHUNK_LINES = 12000
 
 
 # Emitter optimisations that can be switched off for bisecting a fault:
-# SMKX_EMIT_OFF=guard,paged,plain,plb,w2180,adc,rmw,bitfield (comma separated).
+# SMKX_EMIT_OFF=guard,paged,quick,mpy,plain,plb,w2180,adc,rmw,bitfield,regs,swap,carry,frames,direct (comma separated).
 import os as _os
 def _wide_index() -> frozenset:
     """Instruction addresses whose `dp,x` / `dp,y` index is a full 16-bit address
@@ -104,6 +104,10 @@ PLAIN21 = frozenset([0x2100, 0x2101] + list(range(0x2105, 0x210D)) + [0x211A] + 
 PLAIN42 = frozenset([0x4201, 0x4202, 0x4204, 0x4205, 0x4207, 0x4208, 0x4209, 0x420A, 0x420C, 0x420D])
 PLAIN43 = frozenset(range(0x4300, 0x4380))         # DMA channel registers
 SHADOW_R = frozenset(list(range(0x4218, 0x4220)) + list(range(0x4300, 0x4380)))   # read from the shadow
+# Registers with a direct entry in the runtime (rt_w<reg>, rt_w<reg>w), which
+# may lose d6, a0, a1, N and Z.
+DIRECT_B = frozenset(list(range(0x210D, 0x2116)) + list(range(0x211D, 0x2122)) + [0x420B])
+DIRECT_W = frozenset([0x2102, 0x2116])
 HW_REGS = frozenset(list(range(0x2100, 0x2200)) + list(range(0x4200, 0x4380)))     # never memory in a system bank
 # The operand kinds looked up in the page tables. The others (`io`, `dp-io`: a
 # register picked by an index or D on the registers) are I/O nearly always.
@@ -113,7 +117,10 @@ PAGED_NOTES = frozenset([] if "paged" in OFF else ["ptr", "indexed-pointer", "db
 class Emitter:
     def __init__(self, prog, live_out):
         self.prog = prog
-        self.live = live_out
+        self.live = {k: v & ALL for k, v in live_out.items()}
+        self.pushed = getattr(live_out, "pushed", None) or {}   # flags a pushed P byte is asked for
+        # registers read later (all of them where the caller gave only flags)
+        self.rlive = {k: v & REGS for k, v in live_out.items()} if getattr(live_out, "regs", False) else {}
         self.lines: list[str] = []
         self.pid: dict = {}
         self.exit_ids: dict = {}
@@ -258,6 +265,8 @@ class Emitter:
         and D bits PHP would push; it returns here when it declines. Contexts
         without a single matching RTL node keep the translation alone."""
         rtl, name = self.natives[node[0]]
+        if isinstance(rtl, tuple):
+            return self.mid_hook(key, node, st, rtl, name)
         if st.stack != () or st.esc != 0 or st.m8 is None or st.x8 is None:
             return []
         ends = {self.state_of[(key, n)].ctx() for n in self.order[key]
@@ -267,11 +276,32 @@ class Emitter:
             return []
         label = f"{self.node_label(key, node)}_nat"
         bits = (0x20 if st.m8 else 0) | (0x10 if st.x8 else 0) | (0x08 if st.d else 0)
-        stubs += [f"{label}:\t\t\t\t; RTL ${rtl:06X} after rt_native_{name}",
-                  f"\tlea\t{self.exit_id(ends.pop())}.w,a0", "\taddq.l\t#3,a6", "\trts"]
+        stubs += [f"{label}:\t\t\t\t; RTL ${rtl:06X} after rt_native_{name}"] + \
+            self.leave(key, ends.pop(), 3)
         # pea leaves the CCR alone; the routine keeps every register but a0
         return [f"\txref\trt_native_{name}", f"\tpea\t{label}", f"\tpea\t{hx(bits)}.w",
                 f"\tjsr\trt_native_{name}"]
+
+    def mid_hook(self, key, node, st, exits, name) -> list[str]:
+        """A native in the middle of a routine: it gets the translation's
+        addresses at its exits and leaves through one of them. The exits are
+        nodes of this procedure in the hook's own context; where one is
+        missing the translation stays."""
+        name, _, wide = name.partition(":")         # "name:m8": there with an 8-bit accumulator
+        m8 = wide == "m8"
+        if (st.m8, st.x8, st.d) != (m8, False, False):
+            return []
+        labels = []
+        for addr in exits:
+            same = [n for n in self.order[key] if n[0] == addr
+                    for o in (self.state_of[(key, n)],)
+                    if (o.m8, o.x8, o.d, o.esc, len(o.stack)) == (m8, False, False, st.esc, len(st.stack))]
+            if len(same) != 1:
+                return []
+            labels.append(self.node_label(key, same[0]))
+        table = f"{self.node_label(key, node)}_mid"
+        self.tables.append(f"{table}:\tdc.l\t" + ",".join(labels))
+        return [f"\txref\trt_mid_{name}", f"\tlea\t{table},a0", f"\tjmp\trt_mid_{name}"]
 
     # -- helpers --------------------------------------------------------------
     def succ(self, p, node, kind=None):
@@ -392,6 +422,16 @@ class Emitter:
                 prep = [f"\tlea\t({hx(v)},{idx}.l),a0"]
                 prep.append("\tlea\t(0,a0,d3.l),a0" if not isinstance(dbr, int)
                             else f"\tadda.l\t#{hx(dbr << 16)},a0")
+                loc = Loc("rt", prep=prep, note="indexed-pointer")
+                loc.quick = (idx, v, dbr if isinstance(dbr, int) else None)
+                return loc
+            if idx and v >= 0xFF00 and (not isinstance(dbr, int) or (dbr & 0x7F) < 0x40):
+                # `$FFE8,x`: a record 24 bytes before X.  The sum carries into
+                # the next bank, which is a system bank too: WRAM below $2000,
+                # not the ROM behind this bank's (Axelay's $0292E6, $02934A).
+                prep = [f"\tlea\t({hx(v)},{idx}.l),a0"]
+                prep.append("\tlea\t(0,a0,d3.l),a0" if not isinstance(dbr, int)
+                            else f"\tadda.l\t#{hx(dbr << 16)},a0")
                 return Loc("rt", prep=prep, note="indexed-pointer")
             if isinstance(dbr, int):
                 return self.host_or_rt((dbr << 16) | v, idx, False)
@@ -415,7 +455,9 @@ class Emitter:
                 # `lda $010000,x` (Axelay's script readers): X is a full
                 # 16-bit address in the bank, ROM above $8000 and WRAM below
                 # $2000, so the access is resolved at run time (as `$0000,x`).
-                return Loc("rt", prep=[f"\tlea\t({hx(v)},d1.l),a0"], note="indexed-pointer")
+                loc = Loc("rt", prep=[f"\tlea\t({hx(v)},d1.l),a0"], note="indexed-pointer")
+                loc.quick = ("d1", v & 0xFFFF, v >> 16)
+                return loc
             return self.host_or_rt(v, "d1" if mode == O.LONGX else None, False)
         if mode in (O.DPI, O.DPIY, O.DPIX):
             src = self.dp_ea(st, v, "d1" if mode == O.DPIX else None)
@@ -493,7 +535,55 @@ class Emitter:
                 f"\tmovea.l\t({table},{sc}.l*4),a1", "\tcmpa.w\t#0,a1", f"\tbeq\t{slow}",
                 f"\tmove.l\ta0,{sc}", f"\tandi.l\t#$ff,{sc}"]
 
+    def quick_ea(self, loc: Loc, high: bool) -> str:
+        """The operand of an indexed pointer (loc.quick: index register,
+        offset, data bank or None) whose index is $8000-$FEFF (high: ROM, or
+        WRAM in banks $7E/$7F) or below $1F00 (WRAM)."""
+        idx, v, bank = loc.quick
+        if bank is None:
+            return f"({hx(v)}-$8000,a3,{idx}.l)" if high else f"({hx(v)},a4,{idx}.l)"
+        if high:                            # a known system bank
+            return f"(smkx_rom+{hx(rom_index(bank << 16 | 0x8000))}+{hx(v)}-$8000,{idx}.l)"
+        return f"({hx(v)},a5,{idx}.l)"
+
+    # An indexed pointer (`lda $0000,y`) is most of what the page tables were
+    # asked for in Axelay (3,190 of 3,350 places: object records and the ROM
+    # lists they point to). Its index says where it goes: from $8000 the
+    # bank's upper half (a3), below $2000 WRAM (a4), as `lda $8000,y` and
+    # `lda $0010,y` are addressed. One signed compare with $FF00 picks
+    # $8000-$FEFF, so that neither the offset (below $100) nor a word's high
+    # byte can leave the bank; $1F00 does the same for WRAM. The rest goes
+    # through the page tables, out of line. CMPI leaves X alone.
+    def quick_read(self, loc: Loc, eight: bool, dst: str, swapped: bool = False) -> list[str]:
+        """swapped: leave a word as memory holds it (swap_chain)."""
+        s = sz(eight)
+        idx = loc.quick[0]
+        low, page, done = self.new_label(), self.new_label(), self.new_label()
+        swap = [] if eight or swapped else [f"\tror.w\t#8,{dst}"]
+        stubs = [f"{low}:", f"\tcmpi.w\t#$1F00,{idx}", f"\tbcc\t{page}",
+                 f"\tmove.{s}\t{self.quick_ea(loc, False)},{dst}"] + swap + [f"\tbra\t{done}", f"{page}:"]
+        self.cur_stubs += stubs + self.table_read(loc, eight, dst) + \
+            ([f"\tror.w\t#8,{dst}"] if swapped else []) + [f"\tbra\t{done}"]
+        return [f"\tcmpi.w\t#$FF00,{idx}", f"\tbge\t{low}",
+                f"\tmove.{s}\t{self.quick_ea(loc, True)},{dst}"] + swap + [f"{done}:"]
+
+    def quick_write(self, loc: Loc, eight: bool, src: str, restore: bool, swapped: bool = False) -> list[str]:
+        """swapped: src is a word in memory order and stays so (swap_chain)."""
+        s = sz(eight)
+        page, done = self.new_label(), self.new_label()
+        swap = [f"\tror.w\t#8,{src}"] if swapped else []
+        self.cur_stubs += [f"{page}:"] + swap + self.table_write(loc, eight, src, restore) + swap + [f"\tbra\t{done}"]
+        store = [f"\tmove.{s}\t{src},{self.quick_ea(loc, False)}"]
+        if not eight and not swapped:
+            store = [f"\tror.w\t#8,{src}"] + store + ([f"\tror.w\t#8,{src}"] if restore else [])
+        return [f"\tcmpi.w\t#$1F00,{loc.quick[0]}", f"\tbcc\t{page}"] + store + [f"{done}:"]
+
     def paged_read(self, loc: Loc, eight: bool, dst: str) -> list[str]:
+        if getattr(loc, "quick", None) and "quick" not in OFF:
+            return self.quick_read(loc, eight, dst)
+        return self.table_read(loc, eight, dst)
+
+    def table_read(self, loc: Loc, eight: bool, dst: str) -> list[str]:
         s = sz(eight)
         slow, done = self.new_label(), self.new_label()
         lines = list(loc.prep) + self.page_lookup("rt_pages_r", "d7", slow)
@@ -508,6 +598,11 @@ class Emitter:
         return lines
 
     def paged_write(self, loc: Loc, eight: bool, src: str, restore: bool = True) -> list[str]:
+        if getattr(loc, "quick", None) and "quick" not in OFF:
+            return self.quick_write(loc, eight, src, restore)
+        return self.table_write(loc, eight, src, restore)
+
+    def table_write(self, loc: Loc, eight: bool, src: str, restore: bool = True) -> list[str]:
         s = sz(eight)
         slow, done = self.new_label(), self.new_label()
         sc = "d6" if src == "d7" else "d7"          # the scratch register is never the value
@@ -552,6 +647,9 @@ class Emitter:
             if eight:
                 return [f"\tmove.b\t{ea},{dst}"], True
             return [f"\tmove.w\t{ea},{dst}", f"\tror.w\t#8,{dst}"], True
+        if loc.kind == "io" and "mpy" not in OFF and (reg in (0x2134, 0x2135) or (reg == 0x2136 and eight)):
+            # the mode 7 multiplier's product, kept as a big-endian long
+            return [f"\tmove.{s}\t(rt_mpy+{(0x2137 if eight else 0x2136) - reg}),{dst}"], True
         if loc.kind == "io" and reg == 0x2180 and eight and "w2180" not in OFF:
             return ["\tjsr\trt_r2180"] + ([f"\tmove.b\td6,{dst}"] if dst != "d6" else ["\ttst.b\td6"]), True
         call = self.dbr_math(loc, "r", eight)
@@ -594,6 +692,10 @@ class Emitter:
                 return [f"\tror.w\t#8,{src}", f"\tmove.w\t{src},{ea}", f"\tror.w\t#8,{src}"]
             call = {(True, 0x4203): "rt_wrmpyb", (True, 0x4206): "rt_wrdivb",
                     (False, 0x4202): "rt_wrmpyw"}.get((eight, reg))
+            if eight and reg in (0x211B, 0x211C) and "mpy" not in OFF:
+                call = f"rt_w{reg:x}"       # its factors: a direct entry
+            elif "direct" not in OFF and reg in (DIRECT_B if eight else DIRECT_W):
+                call = f"rt_w{reg:x}" + ("" if eight else "w")
             if call:
                 lines = [] if src == "d6" else [f"\tmove.{s}\t{src},d6"]
                 return lines + [f"\tjsr\t{call}"]
@@ -674,6 +776,9 @@ class Emitter:
             return self.read(self.loc(st, d), eight, dst)
 
         c_live_through = bool(live & C) and not (flag_defs(mn, mode, v) & C)
+        place = self.swap_chain(key, p, node)
+        if place:
+            return self.chain_op(key, p, node, st, d, reg[mn[2]], bool(m8 if mn[2] == "A" else x8), live, place)
 
         if mn in ("LDA", "LDX", "LDY"):
             r = reg[mn[2]]
@@ -691,7 +796,8 @@ class Emitter:
                     return [f"\tclr.{sz(eight)}\t{loc.ea}"], NZ | V, 0
                 # io and rt both go through write()
                 return ["\tmoveq\t#0,d6"] + self.write(loc, eight, "d6"), NZ | V, 0
-            return self.write(loc, eight, reg[mn[2]]), NZ | V, 0
+            r = reg[mn[2]]
+            return self.write(loc, eight, r, restore=self.reg_live(key, node, r)), NZ | V, 0
 
         if mn in ("TAX", "TAY", "TXA", "TYA", "TXY", "TYX"):
             src, dst = reg[mn[1]], reg[mn[2]]
@@ -778,7 +884,10 @@ class Emitter:
                 lines, _ = operand(eight)
                 lines = lines + [f"\tcmp.{s}\td7,{r}"]
             if live & C and not self.fused_branch(key, p, node):
-                lines += ["\tmove.w\tccr,d7", "\tmove.b\t(rt_cmpfix,d7.w),d7", "\tmove.w\td7,ccr"]
+                if live & NZ or "carry" in OFF:
+                    lines += ["\tmove.w\tccr,d7", "\tmove.b\t(rt_cmpfix,d7.w),d7", "\tmove.w\td7,ccr"]
+                else:
+                    lines += ["\tscc\td7", "\tadd.b\td7,d7"]    # X = no borrow
             return lines, ALL, ALL
 
         if mn == "BIT":
@@ -858,7 +967,7 @@ class Emitter:
         if mn in ("PHA", "PHX", "PHY"):
             r = reg[mn[2]]
             eight = stack_width(m8 if r == "d0" else x8)
-            return self.push_reg(r, eight), NZ | V, 0
+            return self.push_reg(r, eight, self.reg_live(key, node, r)), NZ | V, 0
         if mn in ("PLA", "PLX", "PLY"):
             r = reg[mn[2]]
             eight = stack_width(m8 if r == "d0" else x8)
@@ -895,16 +1004,24 @@ class Emitter:
                 NZ | V, NZ
         if mn == "PHP":
             bits = (0x20 if m8 else 0) | (0x10 if x8 else 0) | (0x08 if st.d else 0)
+            asked = self.pushed.get((key, len(st.stack) + 1), ALL)
+            if not asked:
+                return ["\tsubq.l\t#1,a6", f"\tmove.b\t#{hx(bits)},1(a6)"], NZ | V, 0
+            vbit = ["\tmove.b\trt_vf,d4", "\tandi.b\t#$40,d4", "\tor.b\td4,d6"] if asked & V else []
+            # (rt_ccr2p gives the CCR's V, which is not the 65816's)
             return ["\tmove.w\tccr,d7", "\tmove.b\t(rt_ccr2p,d7.w),d6", f"\tori.b\t#{hx(bits)},d6",
-                    "\tandi.b\t#$BF,d6", "\tmove.b\trt_vf,d4", "\tandi.b\t#$40,d4", "\tor.b\td4,d6",
-                    "\tsubq.l\t#1,a6", "\tmove.b\td6,1(a6)", "\tmove.w\td7,ccr"], 0, 0
+                    "\tandi.b\t#$BF,d6"] + vbit + \
+                   ["\tsubq.l\t#1,a6", "\tmove.b\td6,1(a6)", "\tmove.w\td7,ccr"], 0, 0
         if mn == "PLP":
             lines = ["\tmoveq\t#0,d7", "\tmove.b\t1(a6),d7", "\taddq.l\t#1,a6"]
             lines += self.esc_fix(key, p, node, st, 1)
             if len(st.stack) == 0:
                 lines.append("\tmove.b\td7,rt_lastp")     # for width_split
             lines += self.width_fix(key, p, node, st)
-            lines += ["\tbtst\t#6,d7", "\tsne\trt_vf", "\tmove.b\t(rt_p2ccr,d7.w),d7", "\tmove.w\td7,ccr"]
+            if live & V:
+                lines += ["\tbtst\t#6,d7", "\tsne\trt_vf"]
+            if live & (C | N | Z):
+                lines += ["\tmove.b\t(rt_p2ccr,d7.w),d7", "\tmove.w\td7,ccr"]
             return lines, ALL, ALL
 
         # Processor state.
@@ -941,6 +1058,142 @@ class Emitter:
                     f"\tjsr\trt_{mn.lower()}"], ALL, 0
         raise Unsupported(mn)
 
+    # -- values kept in memory order ----------------------------------------------
+    REG_BITS = {"d0": AR, "d1": XR, "d2": YR}
+
+    def reg_live(self, key, node, r: str, eight: bool = False) -> bool:
+        bits = AL if eight and r == "d0" else self.REG_BITS[r]
+        return "regs" in OFF or bool(self.rlive.get((key, node), REGS) & bits)
+
+    def swap_link(self, key, p, node):
+        """What a load or store may do in a chain (see swap_chain): (register,
+        "load"/"store", 8-bit, memory kind, next node), None for any other
+        instruction. Memory kinds: "imm", "host" (one operand), "quick" (an
+        indexed pointer), "stack"."""
+        d = p.insns.get(node[0])
+        st = self.state_of.get((key, node))
+        if d is None or st is None or node in p.traps or node in p.dynamic:
+            return None
+        if d.mnem not in ("LDA", "LDX", "LDY", "STA", "STX", "STY", "PHA", "PHX", "PHY", "PLA", "PLX", "PLY"):
+            return None
+        eight = st.m8 if d.mnem[2] == "A" else st.x8
+        if eight is None:
+            return None
+        r = {"A": "d0", "X": "d1", "Y": "d2"}[d.mnem[2]]
+        load = d.mnem[:2] in ("LD", "PL")
+        if d.mnem[0] == "P":
+            if load and (len(st.stack) < 2 or st.switched):
+                return None                 # a pull below the entry (esc_fix)
+            mem = "stack"
+        elif load and d.mode in (O.IMM_M, O.IMM_X):
+            mem = "imm"
+        else:
+            try:
+                loc = self.loc(st, d)
+            except Unsupported:
+                return None
+            if loc.kind == "host" and (load or not loc.rom):
+                mem = "host"
+            elif loc.kind == "rt" and loc.note in PAGED_NOTES and getattr(loc, "quick", None) and "quick" not in OFF:
+                mem = "quick"
+            else:
+                return None
+        falls = p.succ.get(node, [])
+        nxt = falls[0][1] if len(falls) == 1 and falls[0][0] == "fall" else None
+        return r, "load" if load else "store", bool(eight), mem, nxt
+
+    def swap_chain(self, key, p, node):
+        """A 16-bit load followed only by 16-bit stores of the same register:
+        SNES memory is little-endian, so the value can stay in memory order
+        until the last store. Returns the instruction's place, "first", "mid"
+        or "last"; None outside a chain. A load whose one store is the last
+        use of the register and of N and Z becomes a move from memory to
+        memory: "skip" for the load, "fold" for the store. The instructions
+        behind the first must be reachable only from the one before (nothing
+        jumps to them, no hooks)."""
+        if "swap" in OFF:
+            return None
+        cache = self.__dict__.setdefault("_chains", {})
+        if (key, node) in cache:
+            return cache[(key, node)]
+        link = self.swap_link(key, p, node)
+        if link is None:
+            cache[(key, node)] = None
+            return None
+        r, kind, eight, mem, nxt = link
+        if kind == "store":
+            # part of a chain only if the load before it says so
+            seen, cur = {node}, node
+            while True:
+                srcs = self.pred_src[key].get(cur, [])
+                if len(srcs) != 1 or srcs[0] in seen:
+                    break
+                cur = srcs[0]
+                seen.add(cur)
+                ln = self.swap_link(key, p, cur)
+                if ln is None or ln[0] != r or ln[2] != eight:
+                    break
+                if ln[1] == "load":
+                    self.swap_chain(key, p, cur)
+                    break
+            return cache.setdefault((key, node), None)
+        hooks = self.probes | set(self.marks) | set(self.natives)
+        conts = self.__dict__.setdefault("_conts", {})
+        if key not in conts:
+            conts[key] = set(p.conts.values())
+        nodes = [node]
+        mems = [mem]
+        while nxt is not None and nxt not in nodes:
+            ln = self.swap_link(key, p, nxt)
+            if (ln is None or ln[:3] != (r, "store", eight) or self.preds[key].get(nxt, 0) != 1
+                    or nxt[0] in hooks or nxt[0] == p.entry or nxt in conts[key]):
+                break
+            nodes.append(nxt)
+            mems.append(ln[3])
+            nxt = ln[4]
+        cache[(key, node)] = None
+        if len(nodes) == 2 and mems[0] in ("imm", "host") and mems[1] == "host" and \
+                not self.live.get((key, nodes[1]), ALL) & (N | Z) and not self.reg_live(key, nodes[1], r, eight):
+            cache[(key, nodes[0])], cache[(key, nodes[1])] = "skip", "fold"
+        elif len(nodes) > 1 and not eight:
+            for i, n in enumerate(nodes):
+                cache[(key, n)] = "first" if i == 0 else "last" if i == len(nodes) - 1 else "mid"
+        return cache[(key, node)]
+
+    def chain_op(self, key, p, node, st, d, r, eight, live, place):
+        """A load or store of a chain. The last store swaps the register back
+        when it, or N and Z (the load's, which stores pass on), are read
+        later."""
+        def imm(v):
+            return v if eight else (v & 0xFF) << 8 | v >> 8
+        s = sz(eight)
+        if place == "skip":
+            return [], 0, N | Z
+        if place == "fold":
+            src = self.pred_src[key][node][0]
+            ld, lst = p.insns[src[0]], self.state_of[(key, src)]
+            ea = self.loc(st, d).ea
+            if ld.mode in (O.IMM_M, O.IMM_X):
+                return [f"\tmove.{s}\t#{hx(imm(ld.value))},{ea}" if ld.value else f"\tclr.{s}\t{ea}"], N | Z | V, 0
+            return [f"\tmove.{s}\t{self.loc(lst, ld).ea},{ea}"], N | Z | V, 0
+        if place == "first":
+            if d.mnem[0] == "P":
+                lines = [f"\tmove.w\t1(a6),{r}", "\taddq.l\t#2,a6"]
+            elif d.mode in (O.IMM_M, O.IMM_X):
+                lines = [f"\tmove.w\t#{hx(imm(d.value))},{r}"]
+            else:
+                loc = self.loc(st, d)
+                lines = self.quick_read(loc, False, r, True) if loc.kind != "host" else [f"\tmove.w\t{loc.ea},{r}"]
+            return lines, N | Z | V, N | Z
+        if d.mnem[0] == "P":
+            lines = ["\tsubq.l\t#2,a6", f"\tmove.w\t{r},1(a6)"]
+        else:
+            loc = self.loc(st, d)
+            lines = self.quick_write(loc, False, r, True, True) if loc.kind != "host" else [f"\tmove.w\t{r},{loc.ea}"]
+        if place == "last" and (live & (N | Z) or self.reg_live(key, node, r)):
+            lines.append(f"\tror.w\t#8,{r}")
+        return lines, V, N | Z
+
     def step_reg(self, r: str, eight: bool, up: bool, keep_x: bool) -> list[str]:
         s = sz(eight)
         if not keep_x:
@@ -954,10 +1207,11 @@ class Emitter:
             return [f"\tmove.b\t({table},{r}.w),{r}"]
         return [f"\tmovea.l\t{r},a1", f"\t{'addq' if up else 'subq'}.w\t#1,a1", f"\tmove.w\ta1,{r}"]
 
-    def push_reg(self, r: str, eight: bool) -> list[str]:
+    def push_reg(self, r: str, eight: bool, restore: bool = True) -> list[str]:
         if eight:
             return ["\tsubq.l\t#1,a6", f"\tmove.b\t{r},1(a6)"]
-        return ["\tsubq.l\t#2,a6", f"\tror.w\t#8,{r}", f"\tmove.w\t{r},1(a6)", f"\tror.w\t#8,{r}"]
+        return ["\tsubq.l\t#2,a6", f"\tror.w\t#8,{r}", f"\tmove.w\t{r},1(a6)"] + \
+            ([f"\tror.w\t#8,{r}"] if restore else [])
 
     def pull_reg(self, r: str, eight: bool, key, p, node, st) -> list[str]:
         n = 1 if eight else 2
@@ -1140,7 +1394,10 @@ class Emitter:
             elif (key, node) in getattr(self, "fused", set()):
                 op = "bcs" if mn == "BCC" else "bcc"          # 68k C is the 65816 borrow
             else:
-                out += ["\tmove.w\tccr,d7", "\tmove.b\t(rt_x2c,d7.w),d7", "\tmove.w\td7,ccr"]
+                if live & (N | Z) or "carry" in OFF:
+                    out += ["\tmove.w\tccr,d7", "\tmove.b\t(rt_x2c,d7.w),d7", "\tmove.w\td7,ccr"]
+                else:
+                    out.append("\tsubx.w\td7,d7")     # 0 - X: C = X, and X stays
                 op = "bcc" if mn == "BCC" else "bcs"
             if taken:
                 out.append(f"\t{op}\t{self.node_label(key, taken[0])}")
@@ -1193,16 +1450,71 @@ class Emitter:
         if mn in ("RTS", "RTL") and p.dynamic.get(node, "").startswith("stackjump"):
             return self.stack_jump(key, p, node, st, mn)
         if mn in ("RTS", "RTL", "RTI"):
-            out = []
-            ex = self.exit_ctx_of(p, node, st)
-            out.append(f"\tlea\t{self.exit_id(ex)}.w,a0")
-            n = {"RTS": 2, "RTL": 3, "RTI": 4}[mn]
-            out.append(f"\taddq.l\t#{n},a6")
-            out.append("\trts")
-            return out
+            return self.leave(key, self.exit_ctx_of(p, node, st), {"RTS": 2, "RTL": 3, "RTI": 4}[mn])
         if mn in ("BRK", "COP", "STP", "WDM", "WAI"):
             return [f"\tpea\t{hx(addr)}", "\tjmp\trt_trap"]
         return None
+
+    def leave(self, key, ex, n: int) -> list[str]:
+        """A return: the exit's number in a0 for call sites that continue by
+        it, the 65816 return address off the stack, back."""
+        if key not in self.frameless():
+            return [f"\tlea\t{self.exit_id(ex)}.w,a0", f"\taddq.l\t#{n},a6", "\trts"]
+        if key in self.told_exits:
+            return [f"\tlea\t{self.exit_id(ex)}.w,a0", "\trts"]
+        return ["\trts"]
+
+    def frameless(self) -> set:
+        """Procedures whose 65816 return address nobody reads: called by
+        plain JSR/JSL only, never left by a tail jump or an escaping pull,
+        and without a look at S or below their own pushes. Their calls write
+        no return address and leave S where it is; what the program itself
+        pushes lies two or three bytes higher than on the SNES."""
+        done = self.__dict__.get("_frameless")
+        if done is not None:
+            return done
+        out: set = set()
+        self.told_exits: set = set()            # of these, those whose exit some call site looks at
+        self._frameless = out
+        prog = self.prog
+        if "frames" in OFF or not hasattr(prog, "tail_entries"):
+            return out
+        entered = {k for p in prog.procs.values() for k in p.escaped_to}
+        for key, p in prog.procs.items():
+            sites = prog.callers.get(key)
+            if (not sites or prog.dyn_callers.get(key) or prog.exit_links.get(key) or prog.tail_entries.get(key)
+                    or p.escaped_to or p.escape_exits or key in entered):
+                continue
+            if any(prog.procs[ck].insns[site].mode not in (O.ABS, O.LONG) or cn in prog.procs[ck].dynamic
+                   or (cn, "ramcode") in prog.procs[ck].conts or (cn, "yield") in prog.procs[ck].conts
+                   for ck, cn, site in sites):
+                continue
+            if all(self.keeps_frame_unseen(p, addr, st) for addr, sts in p.states.items() for st in sts):
+                out.add(key)
+                if any(len({dst for (n, ex), dst in prog.procs[ck].conts.items() if n == cn}) != 1
+                       for ck, cn, site in sites):
+                    self.told_exits.add(key)
+        return out
+
+    def keeps_frame_unseen(self, p, addr, st) -> bool:
+        node = (addr, st.key())
+        d = p.insns.get(addr)
+        if d is None or node in p.traps:
+            return True
+        if st.esc or st.switched or st.outer is not None:
+            return False
+        if d.mnem in ("TSC", "TSX", "TCS", "TXS", "PER", "RTI", "BRK", "COP"):
+            return False
+        if d.mode in (O.SR, O.SRIY) and d.value + 1 > len(st.stack):
+            return False
+        if d.mnem in ("RTS", "RTL") and st.stack:
+            return False
+        desc = p.dynamic.get(node)
+        if desc is not None:
+            if desc.startswith("table"):
+                return True
+            return d.mnem in ("JSR", "JSL") and not desc.startswith(("ramcode", "patched", "stackjump", "percall"))
+        return True
 
     def stack_jump(self, key, p, node, st, mn):
         """RTS/RTL to a table entry the routine pushed (dispatch_targets.txt):
@@ -1338,9 +1650,12 @@ class Emitter:
     def call(self, key, p, node, st, d, nxt, live):
         """JSR/JSL. Flags live into the callee survive the frame push and the
         target computation: they are saved in d5 and restored before the jump."""
-        out = self.push_return(st, d, node, live)
         mode = d.mode
         targets = p.calls.get(node, [])
+        if mode in (O.ABS, O.LONG) and node not in p.dynamic and targets and targets[0] in self.frameless():
+            out = []
+        else:
+            out = self.push_return(st, d, node, live)
         if node in p.dynamic and p.dynamic[node].startswith("patched"):
             # The operand the game stored (analyze.PATCHED_CALLS): compared
             # byte by byte in WRAM (cmpi keeps the 68k X, the 65816 carry),
@@ -1380,7 +1695,8 @@ class Emitter:
                         f"\tmove.w\t#{int(bool(st.m8)) | 2 * int(bool(st.x8))},d6", "\tjsr\trt_ramcode",
                         f"\tbra\t{self.node_label(key, alt)}"]
                 return out
-            out = self.guard(out + self.ovl_guard(node[0], t), live)
+            out += self.ovl_guard(node[0], t)
+            out = self.guard(out, live) if out else out
             out.append(f"\tjsr\t{self.entry_label((t, ctx))}")
             self.continuation(key, p, node, nxt, out)
             return out
@@ -1468,7 +1784,12 @@ class Emitter:
                     f"{label}_x:"]
         out += (["\tbfextu\td7{26:2},d6"] if "bitfield" not in OFF else
                 ["\tmove.w\td7,d6", "\tlsr.w\t#4,d6", "\tandi.w\t#3,d6"])
-        out += ["\tbtst\t#6,d7", "\tsne\trt_vf", "\tmove.b\t(rt_p2ccr,d7.w),d7", "\tmove.w\td7,ccr", f"\tjmp\t([{label},d6.w*4])"]
+        live = self.live.get((key, node), ALL)
+        if live & V:
+            out += ["\tbtst\t#6,d7", "\tsne\trt_vf"]
+        if live & (C | N | Z):
+            out += ["\tmove.b\t(rt_p2ccr,d7.w),d7", "\tmove.w\td7,ccr"]
+        out.append(f"\tjmp\t([{label},d6.w*4])")
         row = []
         for m in (0, 1):
             for x in (0, 1):

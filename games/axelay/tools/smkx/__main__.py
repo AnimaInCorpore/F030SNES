@@ -65,12 +65,16 @@ def load_marks(path: Path) -> dict[int, str]:
 
 
 def load_natives(path: Path) -> dict[int, tuple[int, str]]:
-    """Native routines: "$BBAAAA $RRRRRR name" per line (see natives.txt)."""
+    """Native routines: "$BBAAAA $RRRRRR name" per line, or "$BBAAAA >
+    $EEEEEE[,...] name" for one in the middle of a routine (see natives.txt)."""
     out: dict[int, tuple[int, str]] = {}
     if path.exists():
         for line in path.read_text().splitlines():
             line = line.split("#", 1)[0].split()
-            if len(line) == 3:
+            if len(line) == 4 and line[1] == ">":
+                exits = tuple(int(x.lstrip("$"), 16) for x in line[2].split(","))
+                out[int(line[0].lstrip("$"), 16)] = (exits, line[3])
+            elif len(line) == 3:
                 out[int(line[0].lstrip("$"), 16)] = (int(line[1].lstrip("$"), 16), line[2])
     return out
 
@@ -116,9 +120,9 @@ def main() -> None:
     lst = listing.from_trace(rom, axl_trace.run_trace(rom))
     prog = analyze.analyse(lst, EXTRA, INTERRUPTS)
     t1 = time.time()
-    live = liveness.compute(prog)
-    files, em = emit.emit(prog, live, analyze.extra_targets(PROBES), load_marks(MARKS),
-                          load_natives(NATIVES))
+    probes, marks, natives = analyze.extra_targets(PROBES), load_marks(MARKS), load_natives(NATIVES)
+    live = liveness.compute(prog, set(probes) | set(marks))
+    files, em = emit.emit(prog, live, probes, marks, natives)
     for old in out.glob("smk_code_*.s"):
         old.unlink()
     for name, text in files.items():
