@@ -213,6 +213,9 @@ plan wall 2.9 s, unchanged by the planner): the game's own code leaves the rende
   access, 1/60 s a frame) does not answer the handshake within $400 polls; on the SNES the driver
   answers within a few. An idle mark in that loop would give the renderer the time; fixing the
   answer is the real cure. Neither is done.
+  *(2026-12-25: both parts settled in `ct.md`, "The frozen picture". The answer is fixed: the driver was
+  starved of cycles. It was not what froze the eight-plane build's picture, though: that was a frame
+  the DSP refused, drawn by the 68030.)*
 
 ### Partial rendering: measured, and not worth building (2026-09-29)
 

@@ -6,7 +6,7 @@
 # (LC_TOS=file runs a program built earlier instead.)
 # Builds CTX.TOS with CTX_SNAP_FROM=FROM CTX_SNAP_EVERY=EVERY CTX_FRAMES=TO (EVERY=1: consecutive frames, the input of
 # tools/lc/lcd_model.c; EVERY=0: none, the status lines at the end only), copies it into DIR and runs it there: Hatari's GEMDOS
-# drive is the program's directory, so the snapshots land in DIR. Extra arguments go to make (CTX_LC=0 for the old renderer,
+# drive is the program's directory, so the snapshots land in DIR. Extra arguments go to make (CTX_LC=1 for the list compositor,
 # ...). Uses ../../../F030Arcade's patched Hatari directly (it starts its own Hatari, waits for the program's termination and stops that
 # one process: nothing is shared with other runs but the build directory, so do not run two builds at once); the log lines
 # of the runtime (SMKX ...) are in DIR/run.log, Hatari's whole log in DIR/hatari.log. Emulator frame numbers, not a Falcon's.

@@ -47,6 +47,8 @@ Everything SMK learnt so far, and what it means here, is in
 The DSP renderer and the list compositor are the copy the SNES ports share (games/sciv is the reference;
 analysis/porting-notes.md, 2026-11-12). `CTX_LC_FIXED=1` gives the compositor games/sciv's fixed screen plan (Mode 7 rows, colour math
 and HDMA layout splits); 0 by default.
+The whole-frame DSP renderer draws by default; `CTX_LC=1` puts the list compositor in front of it. That
+shows fewer pictures and slows the game (analysis/ct.md, 2026-12-25), so it is there for work on it.
 
 ## Build
 
@@ -60,11 +62,13 @@ make test-ppu         # DSP tile renderer vs the host model on real frames
 make test-lcd         # the list compositor's DSP build (LCB) on real frames, masks of several patterns
 make check-lcd-model  # host: the compositor's planner vs the reference on consecutive snapshots (make lc-snaps)
 make check-lc-put     # host: the compositor's block writer (src/smkx_lc.c) on random blocks and jobs
-scripts/lc_snaps.sh DIR FROM TO EVERY   # snapshots of a stretch of the game in the patched Hatari
+scripts/lc_snaps.sh DIR FROM TO EVERY   # snapshots of a stretch of the game in the patched Hatari (CTX_LC=1: the compositor's)
 scripts/lc_check.py DIR                 # in-game snapshots vs the host reference (compositor frames: no colour math)
-make check-dsp-model  # host: the DSP renderer's plan + model vs ppu_render
+make check-dsp-model  # host: the DSP renderer's plan + model vs ppu_render, whole and in bands
 make check-snap       # SNAP.BIN: Falcon planes vs host render
 make test-spc         # host: the SPC700 interpreter on CT's sound driver
+make test-apu         # host: the sound driver answers as soon as with an SPC700 at full speed (src/smkx_apu.c's clock)
+make ctx CTX_BANDS=1 CTX_SNAP_EVERY=100   # a check: every tile frame in bands; its snapshots through build/dsp_snap
 scripts/ctx_seed_loop.py  # run, add reported dispatch targets, repeat
 scripts/ctx_snap.py build/ctx/TRAP.BIN 7E3000 40   # WRAM from a snapshot
 python3 -m tools.smkx.disasm 7E5A90 30            # ROM / WRAM-program code

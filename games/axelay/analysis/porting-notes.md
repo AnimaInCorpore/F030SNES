@@ -3581,3 +3581,40 @@ Found building SMK's race program (games/smk `analysis/race-program.md`, `falcon
   register loaded by a parallel move is used as an address only from the second instruction after.
 
 Status here: not in this copy: `falcon/dsp/ppu.asm`'s `tx_isr` is CT's long interrupt, and so are `tc.asm`'s and `tcbench.asm`'s. To take the ring over: the two vectors, the writer's batch end and room check (games/smk `race.asm`, `batch` and `room`) and CRB values with this copy's RE state. The Mode 7 kernel here is `smkx_m7dsp.s` / `M7K`: compare its cycles a pixel first.
+## From games/ct, 2026-12-25: one refused frame froze the picture for up to 38 s; frames in bands, a retry, a starved sound driver
+
+Found in CT's attract demo (18,000 frames, patched Hatari `v2.6.1-devel (Dec 23 2026)`, emulated; `games/ct/analysis/ct.md`,
+"The frozen picture"). The picture stood still for 950 to 1,900 frames while the game ran on at 50 fps. Recognised by the
+status line: PPU_ST_FALLBACKS went up by one at the start of every such stretch.
+
+1. **A frame the DSP refuses must not cost a 68030 picture.** CT's fallback (`ppu_render` + `ppu_planar8` in the render
+   context) needs about 11 s of 68030 time a picture and gets half the CPU at most. Two kinds of refusal:
+   - *Too many VRAM pages* (110 for 93 slots). Fix: the frame goes in **bands** through the list compositor's DSP builds. With
+     all 16 groups of a row in LCMASK they send that row exactly as the screen holds it, so DMA record goes straight into the
+     screen, and `dsp_plan` with band0/band1 counts only the band's pages. No DSP code changed. The bands take the whole
+     frame's palette relocations (`DspPlan.keepreloc`).
+   - *Refusals that last one frame*: the plan replays registers and HDMA tables from the game's live memory, and a scene being
+     set up gives e.g. "BG mode 3-6" once in a mode 1 scene. Fix: the frame is left out and the next one tried, up to 8 in a
+     row, before the CPU draws one (REFUSED_MAX, `smkx_video.c`).
+   `DspPlan.fail` is now in the status line (PPU_ST_BAD_KIND, bits 15-8), and a build with SNAP_EVERY writes every refused
+   frame's inputs as `R*.BIN`.
+2. **Two plans of one frame can disagree**, for the same reason. The first band had windows, the second was planned with
+   none (the game had turned them off in between), so for the plain program while the window one was loaded; the DSP misread the
+   stream, its PC left the program and the frame handler waited for ever (seen in the debugger). A later part's plan must be
+   checked against the loaded program (`plan_band`; `force_win` when the first had windows). Found only by a check build that
+   sends every tile frame in bands (`CTX_BANDS=1`): it hung in three runs of three, and ran 18,000 frames twice with the fix.
+3. **The sound driver was starved.** At 4 SPC700 cycles a port access and none per frame, CT's driver took 223 frames to
+   echo its first play command. `src/smkx_apu.c` now counts the frame time the SPC700 did not get and pays it while the
+   65816 waits on port 0: 15 frames for 8 commands, the same as at full speed (`make test-apu`). It did not cause the freeze.
+4. **The compositor against the whole-frame renderer**, up to the same scene of the demo, with all fixes: 1014 pictures in 17942 VBLs with
+   CTX_LC=1, 1600 in 16233 with CTX_LC=0. (NMIs per VBL do not compare such runs: they drift apart, and scenes with the NMI off
+   then fall into one and not the other. Compare when each run reaches the same scene.) With the compositor 37% of the time is
+   planning on the 68030 (the DSP draws 36%); without it the DSP draws 70%. CT's default is now CTX_LC=0.
+
+Status here: **not yet in this copy**: take over `src/ppu_dsp.h`, `src/ppu_dsp_plan.c`, `src/smkx_ppu.c`, `src/smkx_ppu.h`, `src/smkx_tc.c`
+(`smkx_ppu_send` returns int), `src/smkx_video.c`, `falcon/smkx_rt.s` and `falcon/smkx_m7dsp.s` (ppulc/ppulcw linked without the
+compositor, `rt_snap_refused`), the Makefile's two lines for them, and the host check (`tools/dsp_model.c`, `.h`, `dsp_snap.c`, `dsp_rand.c`).
+This port's `smkx_ppu.c` and `smkx_video.c` were CT's nearly line for line, so it has the same fallback and the same freeze as soon as a
+scene needs more than 93 pages (89 with windows): look for PPU_ST_FALLBACKS (the third `ppudsp` number) above 0 in long runs. The sound clock (3) is
+not needed: this copy already gives a poll that finds nothing new twice the time of the one before (`poll_cycles`). The compositor is
+already off by default here.

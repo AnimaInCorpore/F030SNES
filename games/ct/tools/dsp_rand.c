@@ -188,6 +188,11 @@ int main(int argc, char **argv)
         if (d || dp) fprintf(stderr, "  frame %d: %d words differ (first row %d), %d pages read outside the plan\n",
                              fr, d, first / 128, dp);
         d += dp;
+        for (int rows = 28; plan.kernel != DSP_KERNEL_M7 && rows <= 112; rows *= 2) {   /* the same frame in bands */
+            int most, b = dsp_model_bands(&in, &plan, ref, rows, &most);
+            if (b) fprintf(stderr, "  frame %d in bands of %d rows: %d rows differ\n", fr, rows, b);
+            d += b != 0;
+        }
         bad += d != 0;
         int nrel = 0;
         for (int b = 0; b < 16; b++) nrel += plan.subreloc[b] != 0xFF;

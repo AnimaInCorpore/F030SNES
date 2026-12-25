@@ -1461,3 +1461,67 @@ derived again each row. These are the measured entry points for the
 kernel work: the plane gather first (an aligned-scroll path with two source
 words, or slivers shifted once per tile row and reused), then the per-row
 recomputation in `layer_row`/`desc`, then the sprite scan.
+
+## The frozen picture: refused frames, bands, the sound driver (2026-12-25)
+
+The attract demo's picture stood still for 950 to 1,900 frames at a time while the game ran on. All figures here are from the
+patched Hatari `v2.6.1-devel (Dec 23 2026)` (F030Arcade commit `a305097b`, `build-ucrt64`, SHA-256 `e0ba3534...2ef46b`), `--cpu-exact`,
+ST-RAM only: emulated, no figure is a Falcon's.
+
+**The cause** is not the wait for the sound driver, which `dsp-2x-investigation.md` suspected (fixing that alone left a freeze of 1,900
+frames), but a frame the DSP renderer *refuses*. PPU_ST_FALLBACKS went up by one at the start of each freeze. The refused frame went to
+`ppu_render` on the 68030, about 11 s of its time a picture, in the render context, which gets the game's idle time or every other
+VBL. Two refusals started them:
+
+| refusal | what it was | now |
+|---|---|---|
+| more VRAM pages than slots (110, a window frame) | a real frame of the game | drawn in bands |
+| BG modes 3-6 (fail 4), one frame in a mode 1 scene | the registers and HDMA tables of a scene being set up | left out, the next frame is tried |
+| Mode 7 and tile rows in one frame (fail 6) | a wipe at ~15,800-16,200: windows on all 224 rows, tile rows 0-54, Mode 7 from 55 | still not drawn, see below |
+
+**Bands** (`plan_bands`, `send_bands`, `src/smkx_ppu.c`). The list compositor's DSP builds compose only the 16-pixel groups LCMASK
+names, and with all 16 of a row they send that row as the screen holds it. So the rows of one band are recorded straight into the
+screen, and `dsp_plan` with band0/band1 counts only that band's pages: two bands of 112 rows, then 56, then 28. No DSP code changed;
+`ppulc.bin` and `ppulcw.bin` are now linked without the compositor too. The palette relocations of the sub screen are the whole frame's
+(`DspPlan.keepreloc`).
+
+**The retry** (`REFUSED_MAX`, `src/smkx_video.c`): a refused frame is left out, up to 8 in a row, before the 68030 draws one.
+
+**Two plans of one frame can disagree.** The plan replays the HDMA tables from the game's live memory. `make ctx CTX_BANDS=1` sends every
+tile frame in bands; that build hung in all three of its runs, at frames 15,258, 10,699 and 10,618. The state at the third: the
+window program loaded (the first band had windows), the second band (rows 112-223) planned for the plain one with no window row
+in the frame, the DSP's PC at $57A5, outside its program. The game had turned the windows off between the two plans. A later band is now
+planned for the program of the first (`force_win`), and refused when it needs windows and the first did not (`band_kernel`). With that the
+same build ran 18,000 frames twice, with 1,430 and 1,647 pictures in bands.
+
+**The sound driver** was starved all the same: with SMKX_APU_FRAME=0 it got 4 cycles a port access and nothing else, and took 223 frames to
+echo the first play command, which the 65816 waits for. `src/smkx_apu.c` now keeps account of the frame time the SPC700 did not get and pays it while port 0 is
+polled for an answer. `make test-apu`: 8 play commands wait 15 frames, the same as with the SPC700 at full speed.
+
+**Which renderer.** 18,000 frames each, one run per line. Runs drift apart, so NMIs per VBL do not compare them (a scene with the NMI off
+falls into one and not the other); the VBLs until the same scene, the wipe, do. The freeze column leaves out the black screen after the
+title (from ~4,300).
+
+| build | pictures in all | longest still picture (frames) | up to the wipe: VBLs, pictures, a second |
+|---|---|---|---|
+| before, `CTX_LC=1` (the default then) | 1,012 | 1,887 (to frame 19,387) | not reached by 18,000 |
+| sound fix only, `CTX_LC=1` | - | 1,900 | 18,357, 927, 2.5 |
+| sound fix only, `CTX_LC=0` | 1,751 | 950 | 16,490, 1,530, 4.6 |
+| all fixes, `CTX_LC=1` | 1,026 | 369 | 17,942, 1,014, 2.8 |
+| all fixes, `CTX_LC=0` (**the default now**) | 1,902 / 1,903 / 1,905 | 353 / 400 / 411 | 16,359 / 16,348 / 16,233, ~1,604, 4.9 |
+
+The whole-frame renderer shows about 1.7 times the pictures a second and reaches the same scene in 9% fewer VBLs. With the compositor
+37% of the time goes to planning on the 68030 and the DSP draws 36% of it; without it 12% and 70%. The compositor's cheap pictures need a scene that
+hardly changes, and this demo has few.
+
+Asking for the plan 1, 3 or 6 VBLs before the DSP is free gave 1,395, 1,369 and 1,367 pictures over 12,000 frames: no gain, removed.
+
+**Checked.** Falcon planes against the model and `ppu_render`: 172 of 172 snapshots of the default build (every 100 frames; four more are the
+refused wipe) and 173 of 173 of the `CTX_BANDS=1` build (one more is the wipe). On the host the same snapshots in bands of 112, 56, 28 and
+37 rows, and 4,736 random frames whole and in bands. The true-colour planner's output is the old one's on 5 sets of 400 random frames, and all 176 snapshots are exact
+there. Not run: `make test-ppu` and `test-lcd` (the DSP programs are unchanged), and anything on a real Falcon. A frame that needs bands is
+rare: at most one a run (at ~13,850, 14,100 and 17,450; none in two of the five), where an earlier run froze. So it is `CTX_BANDS=1`
+that tests them.
+
+**Left**: the wipe. Its old picture stays for ~350-410 frames, about 7 s. It needs the DSP to draw tile rows and Mode 7 rows in one frame
+and windows in the planar Mode 7 program (the true-colour build has both).

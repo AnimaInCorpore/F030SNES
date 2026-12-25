@@ -17,7 +17,9 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-HATARI = ROOT.parents[2] / "F030Arcade/third_party/hatari/build/src/hatari"
+# The patched build: build/ on macOS and Linux, build-ucrt64/ on Windows (F030Arcade's DEBUGGING.md).
+HATARI = ROOT.parents[2] / ("F030Arcade/third_party/hatari/build-ucrt64/src/hatari.exe" if os.name == "nt"
+                            else "F030Arcade/third_party/hatari/build/src/hatari")
 TOS = ROOT.parents[2] / "F030Arcade/third_party/tos/tos404.img"
 PROGRAM = ROOT / "build/ctx/CTX.TOS"
 
@@ -31,8 +33,7 @@ def main() -> int:
     ap.add_argument("--tag", default="hatari", help="prefix of the log, trace and FIFO files")
     ap.add_argument("--grep", default="SMKX", help="print log lines containing this")
     args = ap.parse_args()
-    hatari = HATARI if HATARI.is_file() else HATARI.with_suffix(".exe")      # the same patched build, on Windows
-    if not hatari.is_file():
+    if not HATARI.is_file():
         raise SystemExit(f"patched F030Arcade Hatari missing: {HATARI}")
     out = ROOT / "build/ctx"
     fifo = out / f"{args.tag}.fifo"
@@ -47,6 +48,10 @@ def main() -> int:
         drive = out / f"{args.tag}-drive"
         (drive / "AUTO").mkdir(parents=True, exist_ok=True)
         shutil.copyfile(args.program, drive / "AUTO" / "CTX.PRG")
+        rom = ROOT / "build/ctx/ct.sfc"     # the program reads the game's ROM from next to itself (falcon/smkx_info.s)
+        if rom.is_file():
+            for d in (drive, drive / "AUTO"):
+                shutil.copyfile(rom, d / "CT.SFC")
         program = drive
     if fifo.exists() and not windows:
         if not stat.S_ISFIFO(fifo.stat().st_mode):
@@ -66,9 +71,12 @@ def main() -> int:
         *(["--debug-except", "none"] if windows else ["--cmd-fifo", str(fifo)]),
         "--screenshot-dir", str(out), str(program),
     ]
-    command[0] = str(hatari)
+    env = dict(os.environ)
+    if windows:                             # its DLLs, and no window (nothing here reads the screen from it)
+        env["PATH"] = r"C:\msys64\ucrt64\bin;" + env.get("PATH", "")
+        env.update(SDL_VIDEO_DRIVER="dummy", SDL_AUDIO_DRIVER="dummy", SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy")
     with log.open("w") as err:
-        proc = subprocess.Popen(command, cwd=ROOT, stdout=err, stderr=subprocess.STDOUT)
+        proc = subprocess.Popen(command, cwd=ROOT, stdout=err, stderr=subprocess.STDOUT, env=env)
     started = time.monotonic()
     status = 1
     try:

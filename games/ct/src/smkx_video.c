@@ -7,7 +7,9 @@
  *   - the Mode 7 path (the DSP kernel for Mode 7 rows, the CPU for the
  *     rest): four planes with the adaptive 16-colour palette;
  *   - the CPU alone, eight planes, when the DSP renderer cannot take a
- *     frame (or there is no DSP route).
+ *     frame (or there is no DSP route). It gets only the game's idle time:
+ *     such a picture takes 20 to 40 s, so a refused frame is left out while
+ *     the next ones may be drawn (REFUSED_MAX).
  * The DSP runs one program at a time; a scene that needs the other one
  * boots it (rt_dsp_boot, a few milliseconds).
  * With SMKX_LC (CTX_LC=1, eight planes only) the list compositor (src/smkx_lc.c) comes first: for the tile frames
@@ -256,6 +258,14 @@ static void input(PpuInput *in, const uint8_t *map, uint32_t *h)
     in->m7sink = 0;
     in->subreloc = 0;                       /* the CPU path: a plain checkerboard */
 }
+
+/* Frames the DSP refused in a row that are left out before the CPU draws one: many refusals last a frame or two (a
+ * scene being set up). After a picture of the CPU's the next refused frame is drawn by it at once. */
+#define REFUSED_MAX 8
+static int refusals;
+#if SMKX_SNAP_EVERY
+extern void rt_snap_refused(void);          /* smkx_rt.s: the refused frame's inputs as R*.BIN */
+#endif
 
 enum { PROG_NONE, PROG_M7, PROG_PPU, PROG_LC };
 static int prog, ppu_ok = 1;
@@ -625,7 +635,9 @@ static int compose(int sync)
                 smkx_ppu_palette(clut_cgram);   /* colour math the palette shows */
                 clut_inidisp = rt_io_start[0x100];
                 smkx_render_phase = 2;
-                smkx_ppu_send(rt_back);
+                int sent = smkx_ppu_send(rt_back);
+                if (!sent) goto refused;
+                refusals = 0;
 #if SMKX_TC && SMKX_PARTIAL_CHECK == 2
                 flight_buf = rt_back;
                 chk_buf = rt_back;
@@ -655,8 +667,18 @@ static int compose(int sync)
             }
         }
     }
+refused:
     smkx_render_phase = 4;
     asked = 0;
+#if !SMKX_TC
+#if SMKX_SNAP_EVERY
+    if (rt_m7_route && ppu_ok && !sync) rt_snap_refused();
+#endif
+    if (rt_m7_route && ppu_ok && mode != 7 && !sync && refusals < REFUSED_MAX) {
+        refusals++;
+        return 0;                           /* the picture on screen stays; the next frame is asked for */
+    }
+#endif
     wait_dsp();                             /* these paths use the DSP and rt_back now */
 #if SMKX_TC
     (void)mode;

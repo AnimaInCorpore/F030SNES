@@ -24,8 +24,10 @@
 	xdef	rt_m7_dirty,rt_plan_dirty,rt_m7_record,rt_m7_record_done
 	xdef	rt_dsp_boot,m7_image,m7_image_bytes,ppu_image,ppu_image_bytes,ppu7_image,ppu7_image_bytes
 	xdef	ppuw_image,ppuw_image_bytes
+	ifeq	SMKX_TC
+	xdef	ppulc_image,ppulc_image_bytes,ppulcw_image,ppulcw_image_bytes	; the compositor's, and frames in bands (smkx_ppu.c)
+	endif
 	ifne	SMKX_LC
-	xdef	ppulc_image,ppulc_image_bytes,ppulcw_image,ppulcw_image_bytes
 	xdef	ppulc7_image,ppulc7_image_bytes
 	xref	smkx_lc_active,smkx_lc_window,smkx_lc_stat,lc_prof,smkx_vid_stat
 	xdef	smkx_vid_set_window,smkx_lc_cpu,smkx_lc_blit,smkx_lc_blit_busy,smkx_lc_dcache_clear
@@ -1464,6 +1466,39 @@ rt_status:
 	bsr	rt_print_times
 	movem.l	(sp)+,d0-d7/a0-a6
 	rts
+
+	ifne	SMKX_SNAP_EVERY
+; void rt_snap_refused(void): the inputs of a frame the DSP renderer refused as R + the frame's seven hex digits (the
+; planes in it are the picture on screen, not this frame's); the first REFSNAPS of them. From the render context.
+REFSNAPS equ	64
+	xdef	rt_snap_refused
+rt_snap_refused:
+	cmpi.w	#REFSNAPS,rt_nrefsnap
+	bcc.s	.no
+	addq.w	#1,rt_nrefsnap
+	movem.l	d2-d7/a2-a6,-(sp)
+	move.w	sr,-(sp)
+	move.w	#$2700,sr
+	move.l	rt_frames,d7
+	lea	snap_name+8,a0
+	move.l	#'.BIN',(a0)
+	clr.b	4(a0)
+	moveq	#6,d6
+.dig:	move.b	d7,d5
+	andi.b	#$f,d5
+	addi.b	#'0',d5
+	cmpi.b	#'9',d5
+	bls.s	.put
+	addq.b	#7,d5
+.put:	move.b	d5,-(a0)
+	lsr.l	#4,d7
+	dbra	d6,.dig
+	move.b	#'R',-(a0)
+	bsr	rt_write_snapshot
+	move.w	(sp)+,sr
+	movem.l	(sp)+,d2-d7/a2-a6
+.no:	rts
+	endif
 
 ; ---------------------------------------------------------------------------
 ; SNAP.BIN (format in src/snes_ppu.h): the renderer's inputs for the last
@@ -4130,6 +4165,8 @@ rt_irqleft:	ds.w	1
 rt_irqlog:	ds.b	IRQLOG_MAX*6
 rt_io_start:	ds.b	$6000
 rt_renders:	ds.l	1
+rt_nrefsnap:	ds.w	1	; refused frames written (rt_snap_refused)
+	even
 rt_render_ticks:	ds.l	1	; 200 Hz ticks spent in smkx_render
 rt_sync:		ds.b	1	; rt_render_sync: wait for the DSP's frame
 rt_rstate:	ds.b	1	; render work: 0 none, 1 asked for, 2 started

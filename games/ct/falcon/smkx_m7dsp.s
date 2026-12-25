@@ -176,10 +176,10 @@ rt_plan_dirty:	ds.b	128		; the same, written since the DSP planner looked
 rt_m7_route:	ds.b	1
 	even
 
-	ifne	SMKX_LC
+	ifeq	SMKX_TC
 	section	data,data
 	even
-ppulc_image:
+ppulc_image:			; the list compositor's programs; the tile ones draw frames in bands too (src/smkx_ppu.c)
 	incbin	"ppulc.bin"
 ppulc_image_end:
 ppulc_image_bytes:	dc.l	ppulc_image_end-ppulc_image
@@ -188,6 +188,8 @@ ppulcw_image:
 	incbin	"ppulcw.bin"
 ppulcw_image_end:
 ppulcw_image_bytes:	dc.l	ppulcw_image_end-ppulcw_image
+	endif
+	ifne	SMKX_LC
 	even
 ppulc7_image:
 	incbin	"ppulc7.bin"

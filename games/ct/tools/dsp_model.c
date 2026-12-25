@@ -17,6 +17,8 @@
  * opaque (on rows that add without halving only those of the relocated
  * CGRAM blocks, their planes 4-7 set to the target block), and every
  * black-backdrop pixel over an opaque sub pixel with bit 17. */
+#include <string.h>
+#include <stdio.h>
 #include "dsp_model.h"
 
 static const uint8_t obj_sizes[8][2][2] = {
@@ -412,6 +414,8 @@ static void passes(const uint32_t *slot, Strip *bg, const ObjRow *o, uint32_t ke
     *math = mm & 0xFFFF;
 }
 
+int dsp_model_row0, dsp_model_row1;
+
 int dsp_model_frame(const uint32_t *w, int n, int kernel, const uint8_t *vr, uint16_t *planar,
                     uint8_t *pages)
 {
@@ -477,6 +481,7 @@ int dsp_model_frame(const uint32_t *w, int n, int kernel, const uint8_t *vr, uin
             m7 += m7_strip(m7, &bg[0]);   /* one entry per row, whatever the row */
             if (m7 > w + n) return -1;
         }
+        if (dsp_model_row1 > dsp_model_row0 && (row < dsp_model_row0 || row >= dsp_model_row1)) continue;
         if (slot[DSP_SLOT_INIDISP] & 0x80) {
             for (int i = 0; i < 128; i++) out[i] = 0;
             continue;
@@ -506,4 +511,47 @@ int dsp_model_frame(const uint32_t *w, int n, int kernel, const uint8_t *vr, uin
     }
     if (m7 && m7 != w + n) return -1;
     return skipped;
+}
+
+int dsp_model_bands(const PpuInput *in, const DspPlan *whole, const uint16_t *ref, int rows, int *most)
+{
+    static DspPlan band;
+    static uint16_t out[PPU_H * 128];
+    uint8_t all[DSP_VPAGES] = {0};
+    int bad = 0;
+    *most = 0;
+    memset(out, 0xA5, sizeof out);
+    for (int r0 = 0; r0 < PPU_H; r0 += rows) {
+        int r1 = r0 + rows < PPU_H ? r0 + rows : PPU_H;
+        memset(&band, 0, sizeof band);
+        band.prefer = whole->kernel;
+        memcpy(band.subreloc, whole->subreloc, sizeof band.subreloc);
+        memcpy(band.subk, whole->subk, sizeof band.subk);
+        band.keepreloc = 1;
+        band.band0 = r0;
+        band.band1 = r1;
+        if (dsp_plan(in, &band) || band.kernel != whole->kernel || band.mathpal != whole->mathpal) {
+            printf("    band %d-%d: fail %d, kernel %d (%d), palette math %d (%d)\n", r0, r1, band.fail, band.kernel, whole->kernel,
+                   band.mathpal, whole->mathpal);
+            return -1;
+        }
+        uint8_t pages[DSP_VPAGES] = {0};
+        dsp_model_row0 = r0;
+        dsp_model_row1 = r1;
+        int skipped = dsp_model_frame(band.w, band.n, band.kernel, in->vram, out, pages);
+        dsp_model_row0 = dsp_model_row1 = 0;
+        if (skipped) return -1;
+        for (int i = 0; i < DSP_VPAGES; i++) {
+            if (pages[i] && !band.need[i]) {
+                printf("    band %d-%d reads page %d outside its plan\n", r0, r1, i);
+                return -1;
+            }
+            all[i] |= band.need[i];
+        }
+        if (band.nneed > *most) *most = band.nneed;
+    }
+    for (int i = 0; i < DSP_VPAGES; i++)
+        if (all[i] && !whole->need[i]) return -1;
+    for (int row = 0; row < PPU_H; row++) bad += memcmp(out + row * 128, ref + row * 128, 256) != 0;
+    return bad;
 }

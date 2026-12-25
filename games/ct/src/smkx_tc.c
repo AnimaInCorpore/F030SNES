@@ -659,7 +659,7 @@ static void send_real(uint16_t *screen)
     smkx_ppu_stat[PPU_ST_FRAMES]++;
 }
 
-void smkx_ppu_send(uint16_t *screen)
+int smkx_ppu_send(uint16_t *screen)
 {
 #if SMKX_PARTIAL_CHECK == 2
     /* the picture goes as it would (the pre-built window too); when it is complete the DSP draws it whole
@@ -667,7 +667,7 @@ void smkx_ppu_send(uint16_t *screen)
     int np = nparts, drawn = 0;
     for (int k = 0; k < np; k++) drawn += part[k].band1 - part[k].band0;
     send_real(screen);
-    if (np == 0) return;
+    if (np == 0) return 1;
     while (!rt_m7_record_done()) {}
     chk_fresh = smkx_ppu_check_full();
     chk_pnp = np;
@@ -675,6 +675,7 @@ void smkx_ppu_send(uint16_t *screen)
 #else
     send_real(screen);
 #endif
+    return 1;
 }
 
 int smkx_ppu_start(const PpuInput *in, uint16_t *screen)

@@ -15,7 +15,9 @@ endif
 ARCADE_TOOLS := ../../../F030Arcade/third_party
 VASM := $(ARCADE_TOOLS)/vasm/vasmm68k_mot
 VLINK := $(ARCADE_TOOLS)/vlink/vlink
-HATARI := ../../../F030Arcade/third_party/hatari/build/src/hatari
+# The patched build: build/ on macOS and Linux, build-ucrt64/ on Windows.
+HATARI := $(firstword $(wildcard $(ARCADE_TOOLS)/hatari/build/src/hatari $(ARCADE_TOOLS)/hatari/build-ucrt64/src/hatari.exe) \
+  $(ARCADE_TOOLS)/hatari/build/src/hatari)
 CROSS_CC ?= ../../../cross-mint/bin/m68k-atari-mintelf-gcc
 GAME_SOURCE := third_party/ct_disassembly
 # The ROM as the user supplied it: .sfc, .smc or a ZIP holding one.
@@ -25,7 +27,7 @@ space := $(empty) $(empty)
 escape_space = $(subst $(space),\$(space),$(1))
 ROM_PREREQUISITE := $(call escape_space,$(ROM))
 
-.PHONY: all ctx-source ctx run-ctx test-emit check-tc test-tc test-m7 check-snap check-snaps check-dsp-model check-lc-model check-lc-real check-lc-play bench-lc-play lc-snaps check-lcd-model check-lcd-fuzz check-lc-put test-ppu test-lcd test-palette test-spc clean FORCE
+.PHONY: all ctx-source ctx run-ctx test-emit check-tc test-tc test-m7 check-snap check-snaps check-dsp-model check-lc-model check-lc-real check-lc-play bench-lc-play lc-snaps check-lcd-model check-lcd-fuzz check-lc-put test-ppu test-lcd test-palette test-spc test-apu clean FORCE
 all: ctx-source
 
 build:
@@ -64,8 +66,10 @@ CTX_LZ_CHECK ?= 0
 # frames it cannot take; 0: the planar renderer and the palette paths.
 CTX_TC ?= 0
 # 1: the list compositor (src/lc_plan.c, src/smkx_lc.c, analysis/list-compositor-ct.md) draws the eight-plane tile
-# frames it covers; the others go the old way. Has no effect with CTX_TC=1.
-CTX_LC ?= 1
+# frames it covers; the others go the old way. Has no effect with CTX_TC=1. 0 by default: the whole-frame DSP renderer
+# shows about 1.7 times the pictures a second and leaves the game more time (analysis/ct.md, 2026-12-25).
+CTX_LC ?= 0
+CTX_BANDS ?= 0                    # 1: a check: every tile frame of the whole-frame DSP renderer goes in bands (src/smkx_ppu.c), not only those too big
 CTX_LC_BLIT_MIN ?= 24             # blocks of this many groups or more go to the blitter (hog mode)
 CTX_LC_SYNC ?= 0                  # 1: one compositor job at a time (no planning ahead; for checking the pipeline)
 CTX_LC_DIAG ?= 0                  # 1: the compositor's job log (SMKX LCLOG lines at the end), list-sentinel and copy checks (lc statistics 16-18)
@@ -97,7 +101,10 @@ CTX_DSP_BIN :=
 endif
 ifeq ($(LC_ACTIVE),1)
 CTX_LC_OBJ := $(CTX)/lc_plan.o $(CTX)/smkx_lc.o
-CTX_LC_BIN := $(CTX)/ppulc.bin $(CTX)/ppulcw.bin $(CTX)/ppulc7.bin
+CTX_LC_BIN := $(CTX)/ppulc7.bin
+endif
+ifneq ($(CTX_TC),1)
+CTX_LC_BIN += $(CTX)/ppulc.bin $(CTX)/ppulcw.bin   # frames in bands (src/smkx_ppu.c) use them without the compositor too
 endif
 CTX_C_OBJ := $(CTX_LC_OBJ) $(CTX)/snes_ppu.o $(CTX)/smkx_video.o $(CTX)/palette.o $(CTX)/smkx_m7.o \
   $(CTX)/m7_plan.o $(CTX)/spc700.o $(CTX)/smkx_apu.o $(CTX_DSP_OBJ) $(CTX)/ppu_dsp_plan.o
@@ -110,13 +117,13 @@ $(CTX)/spc700.o $(CTX)/smkx_apu.o: CTX_FIXED := -ffixed-a5 -ffixed-a6 -DSMKX_APU
 
 $(CTX)/%.o: src/%.c src/snes_ppu.h src/palette.h src/smkx_m7.h src/m7_plan.h src/smkx_prof.h src/spc700.h \
   src/smkx_ppu.h src/ppu_dsp.h src/ppu_tc.h src/ppu_rows.h src/lc_plan.h $(CTX)/flags.stamp | $(CTX)/sources.txt
-	$(CROSS_CC) $(CROSS_CFLAGS) $(CTX_FIXED) $(CTX_PROF_DEF) -DSMKX_TC=$(CTX_TC) -DSMKX_LC=$(LC_ACTIVE) -DSMKX_PARTIAL_CHECK=$(CTX_PARTIAL_CHECK) -DSMKX_PARTIAL=$(CTX_PARTIAL) -c -o $@ $<
+	$(CROSS_CC) $(CROSS_CFLAGS) $(CTX_FIXED) $(CTX_PROF_DEF) -DSMKX_TC=$(CTX_TC) -DSMKX_LC=$(LC_ACTIVE) -DSMKX_PARTIAL_CHECK=$(CTX_PARTIAL_CHECK) -DSMKX_PARTIAL=$(CTX_PARTIAL) -DSMKX_SNAP_EVERY=$(CTX_SNAP_EVERY) -DSMKX_BANDS=$(CTX_BANDS) -c -o $@ $<
 
 # Build switches are inputs too: the stamp changes whenever they do.
 CTX_FLAGS := FRAMES=$(CTX_FRAMES) RENDER=$(CTX_RENDER) \
   SNAP_EVERY=$(CTX_SNAP_EVERY) M7_DSP=$(CTX_M7_DSP) PROFILE=$(CTX_PROFILE) \
   PROFILE_FROM=$(CTX_PROFILE_FROM) PARTIAL_CHECK=$(CTX_PARTIAL_CHECK) PARTIAL=$(CTX_PARTIAL) APU_FRAME=$(CTX_APU_FRAME) DIAG=$(CTX_DIAG) LZ=$(CTX_LZ) LZ_CHECK=$(CTX_LZ_CHECK) TC=$(CTX_TC) \
-  SNAP_FROM=$(CTX_SNAP_FROM) LC=$(LC_ACTIVE) LC_BLIT_MIN=$(CTX_LC_BLIT_MIN) LC_MATH=$(CTX_LC_MATH) LC_FIXED=$(CTX_LC_FIXED) LC_SYNC=$(CTX_LC_SYNC) LC_CHECK=$(CTX_LC_CHECK) LC_ALLPAGES=$(CTX_LC_ALLPAGES) LC_DIAG=$(CTX_LC_DIAG) HOLD=$(CTX_HOLD)
+  SNAP_FROM=$(CTX_SNAP_FROM) LC=$(LC_ACTIVE) LC_BLIT_MIN=$(CTX_LC_BLIT_MIN) LC_MATH=$(CTX_LC_MATH) LC_FIXED=$(CTX_LC_FIXED) LC_SYNC=$(CTX_LC_SYNC) LC_CHECK=$(CTX_LC_CHECK) LC_ALLPAGES=$(CTX_LC_ALLPAGES) LC_DIAG=$(CTX_LC_DIAG) HOLD=$(CTX_HOLD) BANDS=$(CTX_BANDS)
 $(CTX)/flags.stamp: FORCE | $(CTX)/sources.txt
 	@test "$$(cat $@ 2>/dev/null)" = "$(CTX_FLAGS)" || echo "$(CTX_FLAGS)" > $@
 
@@ -317,6 +324,13 @@ build/spc_test: tools/spc_test.c src/spc700.c src/spc700.h | build
 
 test-spc: build/spc_test $(CTX)/sources.txt
 	build/spc_test $(CTX)/ct.sfc
+
+# The APU glue's clock (src/smkx_apu.c): the driver's answers against an SPC700 at full speed.
+build/apu_test: tools/apu_test.c src/smkx_apu.c src/spc700.c src/spc700.h | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) -DSMKX_APU_FRAME=0 $(LDFLAGS) -o $@ tools/apu_test.c src/spc700.c
+
+test-apu: build/apu_test $(CTX)/sources.txt
+	build/apu_test $(CTX)/ct.sfc
 
 test-palette: build/palette_test $(CTX)/oklab555.bin
 	build/palette_test $(CTX)/oklab555.bin

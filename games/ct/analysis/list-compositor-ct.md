@@ -3,8 +3,9 @@
 Ported from F030DKC (which has F030SMW's, and CT's own renderer stack, in it): the DSP composes only the 16-pixel groups of a scroll
 ring that changed, the 68030 walks its list into one of two ring pages and points the Videl at a window of it (HSCROLL, line offset).
 Everything here is the patched F030Arcade Hatari `v2.6.1-devel (Sep 22 2026)` (compiled Sep 22 2026, 21:37:14), Falcon,
-`--cpu-exact`, emulated: no figure is a Falcon's timing. Build switch `CTX_LC` (default **1**: verified below in Hatari, on the demo's scenes,
-with the limits below; in the covered scenes it gives the game more time and fewer pictures than the old renderer, see *Asynchronous run*), `CTX_LC_MATH` (default 1: frames with colour math are not drawn by the compositor).
+`--cpu-exact`, emulated: no figure is a Falcon's timing. Build switch `CTX_LC` (default **0** since 2026-12-25: over the whole
+demo the whole-frame renderer shows about 1.7 times the pictures a second and the game gets through the demo 9% sooner, see `ct.md` of that date; it was 1 before. Everything below is with `CTX_LC=1`: give it to
+the commands. Verified in Hatari, on the demo's scenes, with the limits below; in the covered scenes it gives the game more time and fewer pictures than the old renderer, see *Asynchronous run*), `CTX_LC_MATH` (default 1: frames with colour math are not drawn by the compositor).
 
 This is the **tile-path compositor** (the DSP composes the changed groups, `src/smkx_lc.c`). It is not F030CT's earlier
 blitter renderer (`analysis/list-compositor.md`: sprite and overlay blits from source caches): that exists as a host model and a
@@ -192,8 +193,8 @@ the starry sky and the throne room, the Epoch scene (windows), the world-map fra
 
 ```sh
 make check-dsp-model test-ppu test-lcd check-lcd-model check-lcd-fuzz check-lc-model         # host, DSP, model (needs the snapshots in build/ctx)
-scripts/lc_snaps.sh build/lc/field2 6640 6840 1                                                 # consecutive snapshots of the running game (CTX_LC_MATH=0, CTX_LC=0, ... go to make)
+scripts/lc_snaps.sh build/lc/field2 6640 6840 1 CTX_LC=1                                        # consecutive snapshots of the running game (CTX_LC_MATH=0, ... go to make)
 LC_REFUSE_MATH=1 scripts/lc_check.py build/lc/field2                                            # which frames the compositor drew, and 0 differing words
 make check-lc-play LC_SNAPS=build/lc/field2                                                     # the blitter renderer's stream in Hatari
-scripts/lc_shot.py 6700                                                                         # the Videl's picture in Hatari against the snapshot's planes
+scripts/lc_shot.py 6700 CTX_LC=1                                                                # the Videl's picture in Hatari against the snapshot's planes
 ```

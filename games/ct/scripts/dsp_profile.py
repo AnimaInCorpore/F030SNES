@@ -19,6 +19,7 @@ build/ctx/<tag>-dp.log (dp stats, symbols, cycles), <tag>-dp.prof (dp save),
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import shutil
 import subprocess
@@ -27,7 +28,9 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-HATARI = ROOT.parents[2] / "F030Arcade/third_party/hatari/build/src/hatari"
+# The patched build: build/ on macOS and Linux, build-ucrt64/ on Windows (F030Arcade's DEBUGGING.md).
+HATARI = ROOT.parents[2] / ("F030Arcade/third_party/hatari/build-ucrt64/src/hatari.exe" if os.name == "nt"
+                            else "F030Arcade/third_party/hatari/build/src/hatari")
 TOS = ROOT.parents[2] / "F030Arcade/third_party/tos/tos404.img"
 
 
@@ -127,13 +130,16 @@ def main() -> int:
     if args.report:
         print(report(out / f"{tag}-dp.prof", syms, args.top))
         return 0
-    hatari = HATARI if HATARI.is_file() else HATARI.with_suffix(".exe")
-    if not hatari.is_file():
+    if not HATARI.is_file():
         raise SystemExit(f"patched F030Arcade Hatari missing: {HATARI}")
     v0, v1 = (int(x) for x in args.vbl.split("-"))
     drive = out / f"{tag}-drive"
     (drive / "AUTO").mkdir(parents=True, exist_ok=True)
     shutil.copyfile(args.program, drive / "AUTO" / "CTX.PRG")
+    rom = ROOT / "build/ctx/ct.sfc"     # the program reads the game's ROM from next to itself (falcon/smkx_info.s)
+    if rom.is_file():
+        for d in (drive, drive / "AUTO"):
+            shutil.copyfile(rom, d / "CT.SFC")
     log, prof = out / f"{tag}-dp.log", out / f"{tag}-dp.prof"
     for f in (log, prof):
         if f.exists():
@@ -147,7 +153,7 @@ def main() -> int:
                      f"b VBL = {v1} :trace :once :file {end.as_posix()}\nc\n", newline="\n")
     trace, err = out / f"{tag}-trace.log", out / f"{tag}-stderr.log"
     command = [
-        str(hatari), "--machine", "falcon", "--dsp", "emu", "--memsize", "14",
+        str(HATARI), "--machine", "falcon", "--dsp", "emu", "--memsize", "14",
         "--ttram", "0", "--tos", str(TOS), "--fast-boot", "true",
         "--cpu-exact", "true", "--compatible", "true", "--patch-tos", "true",
         "--monitor", "rgb", "--sound", "off", "--natfeats", "true",
@@ -155,8 +161,12 @@ def main() -> int:
         "--debug-except", "none", "--parse", start.as_posix(),
         "--trace", "event", "--trace-file", str(trace), str(drive),
     ]
+    env = dict(os.environ)
+    if os.name == "nt":                     # its DLLs, and no window
+        env["PATH"] = r"C:\msys64\ucrt64\bin;" + env.get("PATH", "")
+        env.update(SDL_VIDEO_DRIVER="dummy", SDL_AUDIO_DRIVER="dummy", SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy")
     with err.open("w") as e:
-        proc = subprocess.Popen(command, cwd=ROOT, stdout=e, stderr=subprocess.STDOUT)
+        proc = subprocess.Popen(command, cwd=ROOT, stdout=e, stderr=subprocess.STDOUT, env=env)
     started = time.monotonic()
     try:
         while time.monotonic() - started < args.timeout:

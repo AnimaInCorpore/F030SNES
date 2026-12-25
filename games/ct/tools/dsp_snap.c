@@ -264,7 +264,7 @@ static int check(const char *path, const uint8_t *rom, const char *ppmdir)
             free(snap);
             return bad;
         }
-        printf("%s: stream does not fit\n", path);
+        printf("%s: stream does not fit (fail %d, %d pages)\n", path, plan.fail, plan.nneed);
         free(snap);
         return 1;
     }
@@ -301,6 +301,12 @@ static int check(const char *path, const uint8_t *rom, const char *ppmdir)
            "  m7 rows %3d  diff %d words in %d rows%s\n",
            name, io[0x105] & 7, io[0x12C], plan.n, plan.changes, plan.segs, plan.sprites,
            plan.nneed, used, skipped, diff, rows, extra ? "  READ OUTSIDE PLAN" : "");
+    static const int band_sizes[] = {112, 56, 28, 37};
+    for (unsigned k = 0; plan.kernel != DSP_KERNEL_M7 && k < sizeof band_sizes / sizeof band_sizes[0]; k++) {
+        int most, b = dsp_model_bands(&in, &plan, ref, band_sizes[k], &most);
+        if (getenv("BANDS_VERBOSE") || b) printf("    bands of %d rows: %d rows differ, at most %d pages\n", band_sizes[k], b, most);
+        if (b) diff++;
+    }
     if (fdiff >= 0) printf("    Falcon's eight planes vs the model: %d words differ\n", fdiff);
     if (ppmdir) {
         char out[1024];

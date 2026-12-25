@@ -20,8 +20,11 @@ Next, in order:
    the release switch and timer-C profiling are in, 2026-09-25.)
 4. **PPU on the DSP** (tile modes and Mode 7 done, see `analysis/ct.md`:
    `ppu.asm` and its Mode 7 build, eight planes for every scene): next,
-   - frames that mix Mode 7 and tile rows still go to the CPU (none seen in
-     CT so far);
+   - frames that mix Mode 7 and tile rows are not drawn by the DSP: the
+     demo's wipe at frames ~15,850-16,200 (55 tile rows, then Mode 7, windows
+     on every row). The planar Mode 7 program has no windows either; until
+     both are there the old picture stays up for about 7 s
+     (`analysis/ct.md`, 2026-12-25);
    - speed: DSP ~165-205 ms per frame now against a 76 ms transport; the
      slivers (~77 cycles each, close to what the layout allows), the
      compose plane loop (pointer arithmetic per plane) and the per-row

@@ -18,6 +18,12 @@
  *     the page table then points to the raw one).
  * Then DMA record is armed on the screen buffer and the stream follows;
  * the DSP composes and sends the rows while the game runs on.
+ * A tile frame that reads more pages than there are slots (or whose stream
+ * is too long, or whose offset-per-tile differs between rows) goes in bands:
+ * the list compositor's builds compose only the rows a mask names, and with
+ * every group of a row named they send that row as the screen holds it. Each
+ * band is planned for its own rows, with its own pages; the next one is
+ * planned while the DSP draws.
  * With SMKX_PPU_SSI enabled, RAWPAGE/RAWPLANE headers go over the host
  * port. Each 512-byte page goes directly from rt_vram_r by DMA playback
  * to SSI; the DSP swaps tile words or packs Mode 7. No CPU staging buffer,
@@ -35,9 +41,9 @@ extern uint8_t rt_m7_dirty[DSP_VPAGES];
 extern uint8_t rt_plan_dirty[DSP_VPAGES];
 extern const uint8_t ppu_image[], ppu7_image[], ppuw_image[];
 extern const uint32_t ppu_image_bytes, ppu7_image_bytes, ppuw_image_bytes;
-#if SMKX_LC
-extern const uint8_t ppulc_image[], ppulcw_image[];   /* the list compositor's build and its window build (CTX_LC=1) */
+extern const uint8_t ppulc_image[], ppulcw_image[];   /* the list compositor's build and its window build; frames in bands use them too */
 extern const uint32_t ppulc_image_bytes, ppulcw_image_bytes;
+#if SMKX_LC
 extern const uint8_t ppulc7_image[];
 extern const uint32_t ppulc7_image_bytes;
 #endif
@@ -49,6 +55,10 @@ extern int rt_ssi_play_done(void);
 
 #ifndef SMKX_PPU_SSI
 #define SMKX_PPU_SSI 1
+#endif
+
+#ifndef SMKX_BANDS
+#define SMKX_BANDS 0                        /* 1: a check, every tile frame in bands (CTX_BANDS) */
 #endif
 
 uint32_t smkx_ppu_stat[PPU_ST_N];
@@ -86,9 +96,9 @@ int smkx_ppu_boot(int kernel)
 {
     if (kernel == DSP_KERNEL_M7) rt_dsp_boot(ppu7_image, ppu7_image_bytes);
     else if (kernel == DSP_KERNEL_WIN) rt_dsp_boot(ppuw_image, ppuw_image_bytes);
-#if SMKX_LC
     else if (kernel == DSP_KERNEL_LC) rt_dsp_boot(ppulc_image, ppulc_image_bytes);
     else if (kernel == DSP_KERNEL_LCW) rt_dsp_boot(ppulcw_image, ppulcw_image_bytes);
+#if SMKX_LC
     else if (kernel == DSP_KERNEL_LC7) rt_dsp_boot(ppulc7_image, ppulc7_image_bytes);
 #endif
     else rt_dsp_boot(ppu_image, ppu_image_bytes);
@@ -147,9 +157,63 @@ static void upload_to(int pg, uint32_t addr, int packed)
     smkx_ppu_stat[PPU_ST_UPLOADS]++;
 }
 
+static void refused(int bad)
+{
+    smkx_ppu_stat[PPU_ST_FALLBACKS]++;
+    smkx_ppu_stat[PPU_ST_BAD_SIZE] = (uint32_t)plan.nneed << 16 | (uint32_t)plan.n;
+    smkx_ppu_stat[PPU_ST_BAD_KIND] = (uint32_t)(bad ? 0xFF : plan.kernel) << 16 | (uint32_t)plan.fail << 8 | (uint32_t)plan.nsprneed;
+}
+
+/* A frame in bands (see above): plan holds the rows [band_row, band_end); 0: the frame goes whole. */
+#define BAND_ROWS_MIN 28
+static const PpuInput *band_in;
+static int band_row, band_end, band_rows;
+
+/* Plans the band that starts at band_row, with fewer rows until it fits; 0 when not even BAND_ROWS_MIN rows do.
+ * plan.subreloc and subk are the whole frame's (keepreloc). The first band names the program; the later ones must be
+ * for the same: the HDMA tables a plan replays are the game's live memory, and when the game turns windows on or off
+ * between two bands the plan would be the other program's stream, which the DSP misreads (it hung there). */
+static int band_kernel;
+static int plan_band(void)
+{
+    int ok = 0;
+    plan.force_win = band_row > 0 && band_kernel == DSP_KERNEL_WIN;
+    for (;;) {
+        band_end = band_row + band_rows < PPU_H ? band_row + band_rows : PPU_H;
+        plan.band0 = band_row;
+        plan.band1 = band_end;
+        plan.keepreloc = 1;
+        ok = !dsp_plan(band_in, &plan) && plan.kernel != DSP_KERNEL_M7 &&
+             plan.nneed <= (plan.kernel == DSP_KERNEL_WIN ? DSP_LCW_SLOTS : DSP_LC_SLOTS) && plan.n - 1 <= DSP_LC_STREAM_MAX;
+        if (ok || band_rows / 2 < BAND_ROWS_MIN) break;
+        band_rows /= 2;
+    }
+    plan.band0 = plan.band1 = plan.keepreloc = plan.force_win = 0;
+    if (band_row == 0) band_kernel = plan.kernel;
+    return ok && plan.kernel == band_kernel;
+}
+
+/* The refused whole plan's frame in bands: the program for them, or -1. */
+static int plan_bands(const PpuInput *in, int bad)
+{
+    if (bad && (plan.fail != 3 || plan.subrows)) return -1;     /* (the relocations need the whole plan) */
+    if (plan.kernel == DSP_KERNEL_M7 && !bad) return -1;
+    if (bad)
+        for (int b = 0; b < 16; b++) plan.subreloc[b] = 0xFF;
+    band_in = in;
+    band_row = 0;
+    band_rows = PPU_H / 2;
+    if (!plan_band()) {
+        band_rows = 0;
+        return -1;
+    }
+    return plan.kernel == DSP_KERNEL_WIN ? DSP_KERNEL_LCW : DSP_KERNEL_LC;
+}
+
 int smkx_ppu_plan(const PpuInput *in)
 {
     uint32_t t0 = prof_now();
+    band_rows = 0;
     plan.vdirty = rt_plan_dirty;
     plan.prefer = loaded >= 0 && loaded != DSP_KERNEL_LC && loaded != DSP_KERNEL_LCW && loaded != DSP_KERNEL_LC7 ? loaded : DSP_KERNEL_TILE;
     int bad = dsp_plan(in, &plan) ? -1 :
@@ -157,14 +221,22 @@ int smkx_ppu_plan(const PpuInput *in)
                                               plan.n - 1 > DSP_M7_STREAM_MAX
                                             : plan.nneed > (plan.kernel == DSP_KERNEL_WIN ? DSP_WIN_SLOTS : SLOTS) ||
                                               plan.n - 1 > STREAM_MAX);
-    smkx_ppu_stat[PPU_ST_T_PLAN] += prof_now() - t0;
-    if (bad) {
-        smkx_ppu_stat[PPU_ST_FALLBACKS]++;
-        smkx_ppu_stat[PPU_ST_BAD_SIZE] = (uint32_t)plan.nneed << 16 | (uint32_t)plan.n;
-        smkx_ppu_stat[PPU_ST_BAD_KIND] = (uint32_t)(bad < 0 ? 0xFF : plan.kernel) << 16 | (uint32_t)plan.nsprneed;
-        return -1;
+    int k = plan.kernel;
+    if (bad || (SMKX_BANDS && k != DSP_KERNEL_M7)) {    /* (SMKX_BANDS: a check, every tile frame in bands) */
+        DspPlan *p = &plan;
+        int nneed = p->nneed, n = p->n, fail = p->fail, kernel = p->kernel, nspr = p->nsprneed;
+        k = plan_bands(in, bad < 0);
+        if (k < 0) {                            /* the counters tell the whole frame's sizes */
+            p->nneed = nneed;
+            p->n = n;
+            p->fail = fail;
+            p->kernel = kernel;
+            p->nsprneed = nspr;
+            refused(bad < 0);
+        }
     }
-    return plan.kernel;
+    smkx_ppu_stat[PPU_ST_T_PLAN] += prof_now() - t0;
+    return k;
 }
 
 /* The list compositor's plan (src/smkx_lc.c): the program the frame needs is its tile build (DSP_KERNEL_LC) or, for rows
@@ -192,9 +264,7 @@ int smkx_ppu_plan_lc_kind(const PpuInput *in, int force_win, int kind)
     smkx_ppu_stat[PPU_ST_T_PLAN] += prof_now() - t0;
     if (k < 0 || (k == DSP_KERNEL_LC7 ? plan.nsprneed : plan.nneed) > lim ||
         plan.n - 1 > (k == DSP_KERNEL_LC7 ? DSP_M7_STREAM_MAX : DSP_LC_STREAM_MAX)) {
-        smkx_ppu_stat[PPU_ST_FALLBACKS]++;
-        smkx_ppu_stat[PPU_ST_BAD_SIZE] = (uint32_t)plan.nneed << 16 | (uint32_t)plan.n;
-        smkx_ppu_stat[PPU_ST_BAD_KIND] = (uint32_t)(bad ? 0xFF : plan.kernel) << 16 | (uint32_t)plan.nsprneed;
+        refused(bad);
         return -1;
     }
     return k;
@@ -246,9 +316,12 @@ static void slots(const uint8_t *want, const uint8_t *fresh)
     }
 }
 
+static int send_bands(uint16_t *screen);
+
 /* Pages first, then command stream; output DMA targets the framebuffer. */
-void smkx_ppu_send(uint16_t *screen)
+int smkx_ppu_send(uint16_t *screen)
 {
+    if (band_rows) return send_bands(screen);
     uint32_t t1 = prof_now();
     static uint8_t fresh[DSP_VPAGES];       /* plane pages sent this frame */
     stamp++;
@@ -275,6 +348,7 @@ void smkx_ppu_send(uint16_t *screen)
     for (int i = 1; i < plan.n; i++) put(plan.w[i]);
     smkx_ppu_stat[PPU_ST_T_SEND] += prof_now() - t2;
     smkx_ppu_stat[PPU_ST_FRAMES]++;
+    return 1;
 }
 
 /* The LC build (DSP_KERNEL_LC): the planned frame's pages, LCMASK, and the stream, with DMA record armed on list for
@@ -308,13 +382,35 @@ void smkx_ppu_send_lc(const uint16_t *mask, uint16_t *list, uint32_t words)
     smkx_ppu_stat[PPU_ST_FRAMES]++;
 }
 
+/* The planned frame in bands: every band but the last is waited for here (the last is the frame's end, as a whole
+ * frame's: smkx_ppu_done). */
+static int send_bands(uint16_t *screen)
+{
+    uint16_t mask[PPU_H];
+    for (;;) {
+        for (int y = 0; y < PPU_H; y++) mask[y] = y >= band_row && y < band_end ? 0xFFFF : 0;
+        smkx_ppu_send_lc(mask, screen + band_row * 128, (uint32_t)(band_end - band_row) * 128);
+        if (band_end == PPU_H) break;
+        band_row = band_end;
+        uint32_t t0 = prof_now();
+        int ok = plan_band();
+        smkx_ppu_stat[PPU_ST_T_PLAN] += prof_now() - t0;
+        while (!rt_m7_record_done()) {}
+        if (!ok) {
+            refused(0);
+            return 0;
+        }
+    }
+    smkx_ppu_stat[PPU_ST_BANDED]++;
+    return 1;
+}
+
 int smkx_ppu_start(const PpuInput *in, uint16_t *screen)
 {
     int k = smkx_ppu_plan(in);
     if (k < 0) return 0;
     if (k != loaded && !smkx_ppu_boot(k)) return 0;
-    smkx_ppu_send(screen);
-    return 1;
+    return smkx_ppu_send(screen);
 }
 
 void smkx_ppu_palette(uint8_t *cgram)
