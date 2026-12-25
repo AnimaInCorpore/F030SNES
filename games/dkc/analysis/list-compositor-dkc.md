@@ -1,5 +1,8 @@
 # The list compositor in DKC (2026-10-01)
 
+Off by default since 2026-12-25 (`DKCX_LC ?= 0`): the whole-frame DSP renderer shows twice the pictures (`dkc.md`, "Pictures in
+the level"). `DKCX_LC=1` still builds it.
+
 Ported from F030SMW (`analysis/list-compositor-dsp-plan.md` there): the DSP composes only the 16-pixel
 groups of a scroll ring that changed, the 68030 walks its list into one of two ring pages and points the Videl
 at a window of it (HSCROLL, line offset). Hatari `v2.6.1-devel (Sep 22 2026)`, Falcon, `--cpu-exact`, release

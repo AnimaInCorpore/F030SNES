@@ -73,3 +73,16 @@ Next, in order:
 ## Merged DSP renderer (2026-11-12)
 
 Took games/sciv's renderer and compositor (CT's 93 page slots, raw page DMA, CT's compositor fixes, LC7 with the fixed plan off) and kept its own `smkx_video.c` (idle-time rendering) and runtime (`rt_vram_r` is `rt_vram`). Over 6000 frames (Hatari v2.6.1-devel (Oct 20 2026), emulated): about 144 → 210 pictures (compositor 36 → 170, cold starts 70 → 5), the game 4991 → 4958 NMIs. Details: analysis/porting-notes.md, 2026-11-12.
+
+## Pictures in the levels (2026-12-25)
+
+Done: the compositor is off by default, a picture is sure of one VBL in three where the game leaves no idle time, refused
+frames go in bands or are left out, and a picture's inputs (VRAM, HDMA tables) are copies. Jungle Hijinxs went from 0.17 to
+0.89 pictures and from 27.7 to 36.0 game frames a second (emulated); measurements and checks in `analysis/dkc.md`, "Pictures
+in the level". `rt_vram_r` is a real copy since then. Next, by what they are worth:
+
+1. **The game code in the level** takes about a whole VBL a frame (`rt_dma` 12-18 % of it, then the register writes and the
+   WRAM accessors): every millisecond less goes to the pictures first.
+2. **Planning** a level frame on the 68030 is the other half: it now runs in about one VBL of three.
+3. **The logo screens** (BG modes 3 and 5) are still the 68030's: 14 s for the first one, while the game loads.
+4. **The levels' colour gradients** (HDMA to CGRAM on every line) are missing in every renderer: the jungle's sky is black.

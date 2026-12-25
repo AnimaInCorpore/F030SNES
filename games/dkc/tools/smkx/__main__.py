@@ -106,7 +106,7 @@ def main() -> None:
         old.unlink()
     for name, text in files.items():
         (out / name).write_text(text)
-    (out / "sources.txt").write_text("\n".join(sorted(files)) + "\n")
+    (out / "sources.txt").write_text("\n".join(sorted(files)) + "\n", newline="\n")
     (out / "smkx_tables.s").write_text(flag_tables())
     t2 = time.time()
 
@@ -150,5 +150,8 @@ if __name__ == "__main__":
     # and listing always produce byte-identical sources.
     if os.environ.get("PYTHONHASHSEED") != "0":
         os.environ["PYTHONHASHSEED"] = "0"
-        os.execv(sys.executable, [sys.executable, "-m", "tools.smkx", *sys.argv[1:]])
+        # A child process, not execv: on Windows execv joins the arguments
+        # with spaces unquoted, and a ROM path with a space falls apart.
+        import subprocess
+        sys.exit(subprocess.call([sys.executable, "-m", "tools.smkx", *sys.argv[1:]]))
     sys.exit(main())

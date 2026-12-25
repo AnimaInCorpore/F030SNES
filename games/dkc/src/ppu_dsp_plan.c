@@ -628,13 +628,14 @@ static void close_span(Plan *pl, int row)
             if (b0 < b1) pend_add(pl, l, i, b0, b1, pl->optspan && i < 2);
             continue;
         }
-        need_span(pl, l, r0, row);
+        if (!inb) continue;                 /* outside the band */
+        need_span(pl, l, b0, b1);
         if (!pl->optspan || i > 1) continue;
         int vofs = l->vofs;                 /* the columns' own vertical scroll */
         for (int k = 1; k < 33; k++)
             if (pl->opt[i * 33 + k] & (1u << 22)) {
                 l->vofs = (int)(pl->opt[i * 33 + k] >> 10) & 0x3FF;
-                need_span(pl, l, r0, row);
+                need_span(pl, l, b0, b1);
             }
         l->vofs = vofs;
     }
@@ -925,9 +926,12 @@ int dsp_plan(const PpuInput *in, DspPlan *p)
     /* The sub screen's lightened copies go into CGRAM blocks nothing in the
      * frame draws: not the backdrop's, not a block a shown layer's map rows
      * name (their palettes), not a block of a sprite sent. */
-    for (int b = 0; b < 16; b++) p->subreloc[b] = 0xFF;
     int nrel = 0;
-    if (p->subrows && pl.boost) {           /* (the palettes of the sprites: only relocate reads them) */
+    for (int b = 0; b < 16; b++) {
+        if (!p->keepreloc) p->subreloc[b] = 0xFF;
+        nrel += p->subreloc[b] != 0xFF;
+    }
+    if (p->subrows && pl.boost && !p->keepreloc) {  /* (the palettes of the sprites: only relocate reads them) */
         for (int k = 0; k < pl.nseg; k++)
             pl.objpals |= seg_pals(&pl, k, k + 1 < pl.nseg ? pl.seg[k + 1].row : PPU_H);
         nrel = relocate(&pl, in, p);
@@ -955,10 +959,10 @@ int dsp_plan(const PpuInput *in, DspPlan *p)
         for (int pg = 0; pg < 64; pg++) need(p, (uint32_t)pg << 8);   /* the Mode 7 plane */
     if (p->kernel == DSP_KERNEL_TC7)
         for (int pg = 0; pg < 64; pg++) need_f(p, (uint32_t)pg << 8, TC_M7);
-    /* tc, a band: the state at its first row as the row-0 slots and CGRAM
+    /* A band: the state at its first row as the row-0 slots and CGRAM (tc)
      * (the changes before it applied), none after it, and only the OAM
      * segments its rows use: the stream carries the band's rows */
-    int fold = p->tc && pl.band0 > 0;
+    int fold = pl.band0 > 0;
     if (fold)
         for (int i = 0; i < pl.nchange; i++) {
             if ((int)(pl.change[i * 2] >> 8) >= pl.band0) break;
@@ -979,13 +983,13 @@ int dsp_plan(const PpuInput *in, DspPlan *p)
     for (int i = 0; i < pl.nchange; i++) {
         int k = (int)(pl.change[i * 2] & 0xFF), r = (int)(pl.change[i * 2] >> 8);
         if (k >= nslot && !(p->tc && k == DSP_SLOT_CG)) continue;   /* window slots: WIN only */
-        if (p->tc && (r < (fold ? pl.band0 : 0) || r >= pl.band1)) continue;
+        if (r < (fold ? pl.band0 : 0) || r >= pl.band1) continue;
         if (put(p, pl.change[i * 2]) || put(p, pl.change[i * 2 + 1])) return -1;
         nch++;
     }
     p->w[at] = (uint32_t)nch;
     int s0 = 0, s1 = pl.nseg;
-    if (p->tc) {
+    if (p->tc || pl.band0 > 0 || pl.band1 < PPU_H) {
         while (s0 + 1 < s1 && pl.seg[s0 + 1].row <= pl.band0) s0++;   /* the one active at band0 on */
         while (s1 > s0 && pl.seg[s1 - 1].row >= pl.band1) s1--;
     }

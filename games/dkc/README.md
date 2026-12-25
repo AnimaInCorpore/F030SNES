@@ -17,7 +17,7 @@ Cartridge: HiROM FastROM, 4 MiB, no coprocessor.
   are in `DKC1/Routine_Macros_DKC1.asm`.
 - `assets/`: the user's ROM, untracked (see `assets/README.md`).
 
-## State (2026-09-25)
+## State (2026-12-25)
 
 `make dkcx` places all 53,624 listing instructions on the ROM, translates
 50,770 of them (0 unsupported nodes, 0 traps) and links DKCX.TOS (8.4 MB).
@@ -32,6 +32,10 @@ Falcon's planes byte for byte. What DKC needed on top of the shared code is
 in [analysis/dkc.md](analysis/dkc.md): direct-page tracking, a runtime that
 takes the NMI at `WAI` (DKC runs its whole game in the NMI), table jumps
 as tail calls, DKC's APU loader protocol. `ROADMAP.md` has what is left.
+
+Speed (release build, patched Hatari `v2.6.1-devel (Dec 23 2026)`, emulated, not a Falcon): 3.2 pictures a second over a run of
+9,000 VBLs through logos, intro, menus, map and level; in Jungle Hijinxs 36 game frames and 0.9 pictures a second
+([analysis/dkc.md](analysis/dkc.md), "Pictures in the level"). There is no sound yet.
 
 | Part | Files | State |
 |---|---|---|
@@ -57,7 +61,8 @@ scripted input: from frame 3600 the pad word `$1000` (Start), from 3610
 nothing (`tools/smkx/input_script.py`).
 
 The DSP renderer and the list compositor are the copy the SNES ports share (games/sciv is the reference;
-analysis/porting-notes.md, 2026-11-12). `-DLC_FIXED=1` in `CROSS_CFLAGS` gives the compositor games/sciv's fixed screen plan (Mode 7 rows, colour math
+analysis/porting-notes.md, 2026-11-12). The compositor is off by default (`DKCX_LC=1` turns it on): the whole-frame
+renderer shows about twice the pictures. `-DLC_FIXED=1` in `CROSS_CFLAGS` gives the compositor games/sciv's fixed screen plan (Mode 7 rows, colour math
 and HDMA layout splits); 0 by default.
 
 ## Build
@@ -75,7 +80,18 @@ make check-snaps      # F*.BIN: composer vs reference, Falcon vs host
 
 Switches: `DKCX_FRAMES` (quit after n frames, write SNAP.BIN),
 `DKCX_SNAP_EVERY`, `DKCX_INPUT`, `DKCX_DIAG=0`
-(release build). Toolchain as in F030SMK: `../../../F030Arcade/third_party`
+(release build), `DKCX_SHARE` (a waiting picture is sure of one VBL in so
+many, 3 by default; the game's frame then starts a VBL later; 0: never),
+`DKCX_LC=1` (list compositor). For checks: `DKCX_SNAP_ASYNC=1` (the
+snapshots of `DKCX_SNAP_EVERY` are pictures drawn beside the game,
+`A*.BIN`; frames the DSP refused are written as `R*.BIN` in any case),
+`DKCX_BANDS=1` (every tile frame goes to the DSP in bands).
+
+On Windows, build with `../ct/scripts/make_win.sh dkcx ...` (MSYS2 and
+DOSBox, see the script; host tools need `CC=gcc`) and run with
+`python scripts/run_smkx.py --program build/dkcx/DKCX.TOS`.
+
+Toolchain as in F030SMK: `../../../F030Arcade/third_party`
 (vasm, vlink, TOS 4.04, ASM56000 for the DSP), `../../../cross-mint`
 (m68k-atari-mintelf-gcc) and the patched Hatari, which alone is used for
 runs (see `AGENTS.md`).

@@ -327,3 +327,55 @@ and planning ~5x cheaper", "render work in the game's idle time").
   the other two (`DATA_81D9E6`, 10 entries; `DATA_BFF7E0`, 9) are followed
   by data read under its own label. CT's range guard (two instructions
   per table jump) is not taken over yet.
+
+## Pictures in the level (2026-12-25)
+
+Found by running the release build (`DKCX_DIAG=0`) for 9,000 VBLs with the level input of `ROADMAP.md`, item 8, plus `3300:0100`
+(patched Hatari `v2.6.1-devel (Dec 23 2026)`, emulated, not a Falcon). In Jungle Hijinxs the picture stood still for 600 VBLs, and moving
+sprites in the intro were torn into 8x8 pieces. Four causes:
+
+1. **The list compositor cost more than it saved**: 304 pictures in the run, 615 with the whole-frame DSP renderer. `DKCX_LC` is
+   0 by default now, as in F030CT, FF6 and SCIV.
+2. **The picture starved.** The render work only ran in the game's idle time at WAI, and the level's code takes the whole VBL.
+   `rt_wai` now keeps an account: when the idle time of the last `DKCX_SHARE` VBLs, since the work was asked for or since it last
+   got a VBL, is less than one VBL, the work gets the time to the next VBL and the game's frame starts a VBL later. A game that
+   idles enough loses nothing. The status line counts these VBLs (`grants`, first number).
+3. **A refused frame went to the 68030**, up to 14 s for one picture. From F030CT (`analysis/porting-notes.md`, "From games/ct,
+   2026-12-25"): frames with too many VRAM pages go in bands, others are left out up to 8 times in a row before the CPU
+   draws one. What is left for the CPU are the logo screens in BG modes 3 and 5.
+4. **The inputs changed under the work.** A plan spans several game frames, and read VRAM, into which DKC streams each sprite's
+   next graphics, live under the old OAM. `rt_vram_sync` copies the pages written since the last picture into `rt_vram_r` where
+   the picture's inputs are fixed. The same goes for **the HDMA tables in WRAM**: scroll, colour and window tables are all below
+   `$2000` (`$0687`-`$06A7`, `$1B41`, `$1D51`), so those 8 KiB are copied with them (`rt_wram_lo`, `frame_abus` in `src/smkx_video.c`).
+   With VRAM alone copied, 99 of 208 pictures still differed (one-pixel shifts of the parallax layer and the intro's curtain).
+
+Also: a frame that starts in forced blank is, while the game runs behind, its own V-blank part, and is not taken for a picture
+(`smkx_render_ready`, at most 4 in a row); and the DSP pictures' palette now gets the frame's colour math (`smkx_ppu_palette`),
+which none of the scenes seen so far needs except one frame of a fade.
+
+| Release build, 9,000 VBLs, level input | pictures/s, whole run | level: pictures/s | level: game frames/s | longest still in the level |
+|---|---|---|---|---|
+| before (`DKCX_LC=1`) | 1.69 | 0.17 (2 pictures) | 27.7 | 600 VBLs |
+| before, `DKCX_LC=0` | 3.42 | 0.17 (1 picture) | 48.5 | 600 VBLs |
+| **now** (`DKCX_SHARE=3`) | 3.23 | 0.89 | 36.0 | 150 VBLs |
+| now, `DKCX_SHARE=2` | 3.22 | 1.11 | 30.9 | 150 VBLs |
+| now, `DKCX_SHARE=4` | 3.21 | 0.62 | 39.9 | 200 VBLs |
+
+Level: game frames 3150-3450, from status lines 50 VBLs apart, so the level's counts (1 to 10 pictures) are good to about one picture.
+Without input (12,500 VBLs of intro): 2.42 before with `DKCX_LC=0`, 2.55 now. On the map it is 5.0 now against 5.5 with
+`DKCX_LC=0` before; what of that is the copying and what the wait for a frame that is not blanked was not taken apart.
+
+Checked:
+
+- **Pictures drawn beside the game** (`DKCX_SNAP_ASYNC=1`: a frame's inputs are copied when it is asked for, its planes when
+  it goes up): 94 of 94 with jumps through the level and 112 of 112 in the intro are the host model's, and the model is the
+  reference's. The older snapshots stop the game while they are drawn and could not show cause 4.
+- **Everything in bands** (`DKCX_BANDS=1`): 63 of 63, no hang in 6,300 VBLs. With the compositor on: 30 of 30 (7 more are blanked
+  frames, where it keeps its picture).
+- `test-ppu` (16 frames) and `test-lcd` (118): 0 differing words. `dsp_rand` 300 (seeds 1, 3, 5, 7, 9): every frame exact; seed 3
+  stops at frame 47, which does not fit, as before the change.
+- **The game itself**: six snapshots of the intro have one of the old build a single game frame away: WRAM differs in 3 bytes
+  (the frame counter and two flags) and VRAM in none.
+
+`src/snes_ppu.c` as `ppu_snap` calls it does not know the relocated palette blocks of sub-screen rows, so for such frames
+(`TM $13` in the intro) judge with `build/dsp_snap`, which plans the frame first.

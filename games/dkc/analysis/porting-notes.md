@@ -4881,6 +4881,7 @@ Found building SMK's race program (games/smk `analysis/race-program.md`, `falcon
   register loaded by a parallel move is used as an address only from the second instruction after.
 
 Status here: not in this copy: `falcon/dsp/ppu.asm`'s `tx_isr` is CT's long interrupt. To take the ring over: the two vectors, the writer's batch end and room check (games/smk `race.asm`, `batch` and `room`) and CRB values with this copy's RE state. The Mode 7 kernel here is `smkx_m7dsp.s` / `M7K`: compare its cycles a pixel first.
+
 ## From games/ct, 2026-12-25: one refused frame froze the picture for up to 38 s; frames in bands, a retry, a starved sound driver
 
 Found in CT's attract demo (18,000 frames, patched Hatari `v2.6.1-devel (Dec 23 2026)`, emulated; `games/ct/analysis/ct.md`,
@@ -4911,11 +4912,10 @@ status line: PPU_ST_FALLBACKS went up by one at the start of every such stretch.
    then fall into one and not the other. Compare when each run reaches the same scene.) With the compositor 37% of the time is
    planning on the 68030 (the DSP draws 36%); without it the DSP draws 70%. CT's default is now CTX_LC=0.
 
-Status here: **not yet in this copy**. The planner and the DSP builds are the merged ones, so bands (1) can be taken over: `src/ppu_dsp.h`, `src/ppu_dsp_plan.c`, `src/smkx_ppu.c`, `src/smkx_ppu.h`, `src/smkx_video.c`, `falcon/smkx_rt.s` and `falcon/smkx_m7dsp.s` (ppulc/ppulcw linked without the
-compositor, `rt_snap_refused`), the Makefile's two lines for them, and the host check (`tools/dsp_model.c`, `.h`, `dsp_snap.c`, `dsp_rand.c`).
-The fallback here is another one (`ppu_fast_render` + `ppu_c2p8`), so what a refused frame costs is not known: look at
-PPU_ST_FALLBACKS in long runs first. The retry fits only where composing runs beside the game. (3) does not apply (no
-`smkx_apu.c`). The compositor is on by default here: (4) is worth measuring for this game, it was measured for CT only.
+Status here: **in this copy** since 2026-12-25 (`analysis/dkc.md`, "Pictures in the level"): bands, the retry, `rt_snap_refused` and
+the host check are taken over, and `DKCX_BANDS=1` ran 6,300 VBLs without a hang. The frames DKC's DSP refuses are the logo screens
+in BG modes 3 and 5; one took the 68030 14 s. (3) does not apply (no `smkx_apu.c`). (4) measured here too: 304 pictures in 9,000
+VBLs with the compositor, 615 without; `DKCX_LC` is 0 by default now.
 
 ## From games/axelay, 2026-12-25: SMK's bank-crossing fault really bites; a cheaper tick; a stage with its own DSP run lists
 

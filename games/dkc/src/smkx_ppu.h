@@ -19,10 +19,10 @@ enum { PPU_ST_FRAMES, PPU_ST_UPLOADS, PPU_ST_FALLBACKS, PPU_ST_T_PLAN, PPU_ST_T_
        PPU_ST_T_WAIT,                       /* time waiting for the DSP (F030SMW's throttle) */
        PPU_ST_N };
 /* The last frame no program took: pages << 16 | stream words; then its
- * program << 16 | sprite pages ($FF << 16: the plan failed, e.g. mixed
- * Mode 7 and tile rows). Then the frames sent by DMA playback (SSI), those whose colour
+ * program << 16 | DspPlan.fail << 8 | sprite pages ($FF << 16: the plan
+ * failed, fail says why, e.g. 6: mixed Mode 7 and tile rows). Then the frames sent by DMA playback (SSI), those whose colour
  * math the palette shows (smkx_ppu_palette), and those with sub-screen
- * rows; true colour (smkx_tc.c): the frames drawn in bands. */
+ * rows; the frames drawn in bands. */
 extern uint32_t smkx_ppu_stat[PPU_ST_N];
 
 /* Resets the DSP into a renderer program (DSP_KERNEL_TILE: ppu.asm,
@@ -40,11 +40,13 @@ int smkx_ppu_start(const PpuInput *in, uint16_t *screen);
 /* The same in two steps, so the next frame can be planned while the DSP
  * still draws the last one: smkx_ppu_plan uses the 68030 only (-1: the DSP
  * cannot take the frame); smkx_ppu_send needs the DSP idle (the last frame
- * done) and sends the planned frame into screen. smkx_ppu_stale: 1 when
- * the game wrote a VRAM page the plan reads since it was made. */
+ * done) and sends the planned frame into screen; 0 when a frame drawn in
+ * bands turned out not to fit (the DSP is idle then, screen unfinished).
+ * smkx_ppu_stale: 1 when the game wrote a VRAM page the plan reads since it
+ * was made. */
 int smkx_ppu_plan(const PpuInput *in);   /* the program it needs, or -1 */
 int smkx_ppu_stale(void);
-void smkx_ppu_send(uint16_t *screen);
+int smkx_ppu_send(uint16_t *screen);
 /* The list compositor (src/smkx_lc.c, DSP_KERNEL_LC): sets the planned frame aside as number k (0-3) / takes it back
  * (frames planned before the first is sent); smkx_ppu_send_lc is smkx_ppu_send for the LC build: LCMASK first (one
  * word a row), and the list comes back into list, words words long. */

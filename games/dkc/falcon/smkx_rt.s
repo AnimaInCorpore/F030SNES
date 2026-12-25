@@ -16,7 +16,7 @@
 	xref	smwx_input
 	xref	smkx_video_init,smkx_render,smkx_c2p_ticks,smkx_ppu_stat
 	xref	smkx_lc_active,smkx_lc_window,smkx_lc_stat,lc_prof,smkx_vid_stat
-	xref	smkx_render_poll,smkx_render_start,smkx_render_present
+	xref	smkx_render_poll,smkx_render_start,smkx_render_present,smkx_render_ready
 	xref	smkx_m7_init,smkx_m7_on,smkx_m7_rows,smkx_m7_pages,smkx_m7_timeouts
 	xdef	rt_m7_dirty,rt_plan_dirty,rt_m7_record,rt_m7_record_done
 	xdef	rt_snapdue
@@ -24,7 +24,7 @@
 	xdef	rt_dsp_boot,m7_image,m7_image_bytes,ppu_image,ppu_image_bytes,rt_m7_route
 	xdef	ppu7_image,ppu7_image_bytes,ppuw_image,ppuw_image_bytes,ppulc_image,ppulc_image_bytes,ppulcw_image,ppulcw_image_bytes
 	xdef	ppulc7_image,ppulc7_image_bytes
-	xdef	rt_vram_r		; the renderers' VRAM: the game's own here (no render copy in this port)
+	xdef	rt_vram_r,rt_wram_lo	; the renderers' copies of VRAM and of WRAM $0000-$1FFF (rt_vram_sync)
 	xdef	rt_clut,rt_clut_ready,rt_vram_dirty
 	xdef	rt_vram,rt_cgram,rt_oam,rt_sram,rt_io_start,rt_irqlog,rt_nirqlog
 	xdef	rt_cgram_start,rt_noamseg,rt_oamseg
@@ -65,6 +65,12 @@ IRQ_CHAIN_MAX	equ	8		; V-IRQs per frame
 OAMSEG_MAX	equ	IRQ_CHAIN_MAX+1	; snes_ppu.h: PPU_OAMSEG_MAX
 OAMSEG_BYTES	equ	4+544
 SCREEN_BYTES	equ	256*224		; 8 planes: one byte per pixel (smkx_video.s)
+	ifnd	SMKX_SHARE
+SMKX_SHARE	equ	3		; a game that leaves no idle time still gives a waiting picture every so many VBLs
+	endif				; one (rt_wai); 0: never
+	ifnd	SMKX_SNAP_ASYNC
+SMKX_SNAP_ASYNC	equ	0		; 1: SMKX_SNAP_EVERY's snapshots are of pictures drawn beside the game (Axxxxxxx.BIN)
+	endif
 	ifnd	SMKX_RENDER
 SMKX_RENDER	equ	1		; 0: no rendering at all (timing and reference runs); otherwise the render context (rt_render_thread)
 					; asks for a composition at every VBL and works in the game's idle time: that is the throttle
@@ -93,16 +99,11 @@ NOTE_CALLER	macro
 	endm
 
 ; M7DIRTY: after a VRAM byte write at byte offset d4.l, mark its 256-word
-; page for the fast composer's tile-row cache (rt_vram_dirty) and for the
-; DSP programs' page caches (rt_m7_dirty), all 128 pages. Clobbers d4, a0.
+; page as written since the render copy (rt_vram_sync). Clobbers d4, a0.
 M7DIRTY	macro
 	lsr.l	#8,d4
 	lsr.l	#1,d4
-	lea	rt_vram_dirty,a0
-	st	(a0,d4.w)
-	lea	rt_m7_dirty,a0
-	st	(a0,d4.w)
-	lea	rt_plan_dirty,a0	; the planner's own (it clears what it used)
+	lea	rt_vr_dirty,a0
 	st	(a0,d4.w)
 	endm
 
@@ -409,7 +410,20 @@ rt_render_poll:
 	beq.s	.busy
 	bmi.s	.ask
 	bsr	rt_flip
-.ask:	move.b	#1,rt_rstate		; this frame's inputs, from now kept
+	ifne	SMKX_SNAP_ASYNC
+	bsr	rt_snap_async		; the picture with the inputs it was asked for
+	endif
+	jsr	smkx_render_ready	; 0: this frame's inputs are half made (the game is in its V-blank part)
+	tst.l	d0
+	beq.s	.busy
+.ask:	bsr	rt_vram_sync		; its VRAM too
+	ifne	SMKX_SNAP_ASYNC
+	bsr	rt_snap_inputs
+	endif
+	move.l	rt_vblcount,rt_share_vbl	; its first window (rt_wai)
+	move.l	rt_t_main,rt_share_idle
+	sf	rt_share_new
+	move.b	#1,rt_rstate		; this frame's inputs, from now kept
 .busy:	movem.l	(sp)+,d0-d7/a0-a6
 .x:	rts
 
@@ -573,7 +587,7 @@ rt_frame:
 	endif
 	tst.b	rt_rstate		; render work pending or running
 	bne.s	.nmi
-	ifne	SMKX_SNAP_EVERY
+	ifne	SMKX_SNAP_EVERY&(SMKX_SNAP_ASYNC=0)
 	tst.b	rt_snapdue
 	beq.s	.async
 	sf	rt_snapdue
@@ -632,7 +646,39 @@ rt_wai:
 	bra.s	.wait
 .stop:	stop	#$2300			; until the next interrupt
 	bra.s	.wait
-.nmi:	sf	rt_nmi_pending
+.nmi:
+	ifne	SMKX_SHARE
+; Render work is sure of one VBL's time in every SHARE: when the game's idle time in the last SHARE VBLs (since the work
+; was asked for, or since the last such window) was less, the work gets the time to the next VBL and the game's frame
+; starts a VBL later. Without this the picture stood still for as long as the game left no idle time (Jungle Hijinxs,
+; the intro).
+	tst.b	rt_rstate
+	beq.s	.take
+	move.l	d0,-(sp)
+	tst.b	rt_share_new		; after a given VBL: the window's idle time counts from the next WAI on
+	beq.s	.win			; (rt_t_main then has the given one in it)
+	subq.b	#1,rt_share_new
+	bne.s	.win
+	move.l	rt_t_main,rt_share_idle
+.win:	move.l	rt_vblcount,d0
+	sub.l	rt_share_vbl,d0
+	cmpi.l	#SMKX_SHARE,d0
+	blo.s	.not
+	move.l	rt_vblcount,rt_share_vbl
+	move.l	rt_t_main,d0
+	sub.l	rt_share_idle,d0
+	move.l	rt_t_main,rt_share_idle
+	cmpi.l	#38400/50,d0
+	bhs.s	.not
+	move.b	#2,rt_share_new
+	move.l	(sp)+,d0
+	addq.l	#1,rt_grants
+	bsr	rt_idle_render
+	bra	.wait
+.not:	move.l	(sp)+,d0
+.take:
+	endif
+	sf	rt_nmi_pending
 	move.l	d0,-(sp)
 	bsr	rt_now
 	sub.l	rt_wait_t0,d0
@@ -863,6 +909,7 @@ rt_render:
 	tst.l	rt_screen
 	beq	.no
 	movem.l	d0-d7/a0-a6,-(sp)
+	bsr	rt_vram_sync		; this frame's VRAM (no work is pending here)
 	move.l	$4ba.w,-(sp)		; _hz_200: timer C runs above the VBL
 	bsr	rt_now
 	move.l	d0,-(sp)
@@ -889,7 +936,19 @@ rt_render:
 	ifne	SMKX_SNAP_EVERY
 	tst.b	rt_snapnow
 	beq.s	.nosnap
-	move.l	rt_frames,d7		; name: F + seven hex digits of the frame
+	moveq	#'F',d6
+	bsr	rt_snap_named
+	bsr	rt_write_snapshot
+.nosnap:
+	endif
+.blank:	movem.l	(sp)+,d0-d7/a0-a6
+.no:	rts
+
+	ifne	SMKX_SNAP_EVERY
+; snap_name = d6.b + seven hex digits of the frame + .BIN. Clobbers d5-d7/a0.
+rt_snap_named:
+	move.w	d6,-(sp)
+	move.l	rt_frames,d7
 	lea	snap_name+8,a0
 	move.l	#'.BIN',(a0)
 	clr.b	4(a0)
@@ -903,13 +962,98 @@ rt_render:
 .put:	move.b	d5,-(a0)
 	lsr.l	#4,d7
 	dbra	d6,.dig
-	move.b	#'F',-(a0)
-	bsr	rt_write_snapshot
-.nosnap:
-	endif
-.blank:	movem.l	(sp)+,d0-d7/a0-a6
-.no:	rts
+	move.w	(sp)+,d6
+	move.b	d6,-(a0)
+	rts
 
+; void rt_snap_refused(void): the inputs of a frame the DSP renderer refused as Rxxxxxxx.BIN (the planes in it are the
+; picture on screen, not this frame's); the first REFSNAPS of them. From the render context (F030CT).
+REFSNAPS equ	64
+	xdef	rt_snap_refused
+rt_snap_refused:
+	cmpi.w	#REFSNAPS,rt_nrefsnap
+	bcc.s	.no
+	addq.w	#1,rt_nrefsnap
+	movem.l	d2-d7/a2-a6,-(sp)
+	move.w	sr,-(sp)
+	move.w	#$2700,sr
+	moveq	#'R',d6
+	bsr	rt_snap_named
+	bsr	rt_write_snapshot
+	move.w	(sp)+,sr
+	movem.l	(sp)+,d2-d7/a2-a6
+.no:	rts
+	endif
+
+	ifne	SMKX_SNAP_ASYNC
+; A picture drawn beside the game, checked: rt_snap_inputs, where a frame's inputs are fixed, copies them (the snapshot
+; file as it will be, without the planes) when one is due; rt_snap_async, when that picture has gone up, adds its planes
+; and writes Axxxxxxx.BIN. Whatever the game changes under the work in between shows as a difference from the reference.
+; In the VBL.
+rt_snap_inputs:
+	tst.b	rt_snapdue
+	beq.s	.x
+	sf	rt_snapdue
+	st	rt_snapasync
+	movem.l	d0/d6-d7/a0-a3,-(sp)
+	move.l	rt_frames,rt_snap_frame
+	lea	snap_blocks,a3
+	lea	rt_snap_image,a1
+.blk:	move.l	(a3)+,d0
+	beq.s	.end
+	movea.l	(a3)+,a0
+	cmpa.l	#rt_vram,a0
+	bne.s	.src
+	lea	rt_vram_r,a0
+.src:	cmpa.l	#rt_screen_copy,a0
+	bne.s	.cp
+	move.l	a1,rt_snap_planes
+.cp:	move.b	(a0)+,(a1)+		; (lengths need not be longs)
+	subq.l	#1,d0
+	bne.s	.cp
+	bra.s	.blk
+.end:	move.l	a1,rt_snap_end
+	movem.l	(sp)+,d0/d6-d7/a0-a3
+.x:	rts
+
+rt_snap_async:
+	tst.b	rt_snapasync
+	beq	.x
+	sf	rt_snapasync
+	movem.l	d0-d7/a0-a6,-(sp)
+	movea.l	rt_screen,a0
+	movea.l	rt_snap_planes,a1
+	move.w	#SCREEN_BYTES/4-1,d0
+.cp:	move.l	(a0)+,(a1)+
+	dbra	d0,.cp
+	move.l	rt_frames,-(sp)
+	move.l	rt_snap_frame,rt_frames
+	moveq	#'A',d6
+	bsr	rt_snap_named
+	move.l	(sp)+,rt_frames
+	clr.w	-(sp)
+	pea	snap_name
+	move.w	#$3c,-(sp)		; Fcreate
+	trap	#1
+	addq.l	#8,sp
+	tst.l	d0
+	bmi.s	.fail
+	move.w	d0,d7
+	pea	rt_snap_image
+	move.l	rt_snap_end,d0
+	sub.l	#rt_snap_image,d0
+	move.l	d0,-(sp)
+	move.w	d7,-(sp)
+	move.w	#$40,-(sp)		; Fwrite
+	trap	#1
+	lea	12(sp),sp
+	move.w	d7,-(sp)
+	move.w	#$3e,-(sp)		; Fclose
+	trap	#1
+	addq.l	#4,sp
+.fail:	movem.l	(sp)+,d0-d7/a0-a6
+.x:	rts
+	endif
 
 ; ---------------------------------------------------------------------------
 ; Game-code timing, all in 1/38400 s (_hz_200 x 192 + MFP Timer C's count;
@@ -1061,13 +1205,21 @@ rt_status:
 	bsr	rt_print_hex8
 	lea	msg_ppu_dsp,a0		; DSP renderer: frames, pages, fallbacks,
 	bsr	rt_print		; then plan/upload/send time (1/38400 s)
-	lea	smkx_ppu_stat,a1	; src/smkx_ppu.h
-	moveq	#5,d6
+	lea	smkx_ppu_stat,a1	; src/smkx_ppu.h; and the last refused frame's sizes, its kind
+	moveq	#7,d6
 .pc:	move.l	(a1)+,d7
 	bsr	rt_print_hex8
 	lea	msg_slash,a0
 	bsr	rt_print
 	dbra	d6,.pc
+	lea	msg_grants,a0		; VBLs a starved picture was given (rt_wai), frames drawn in bands
+	bsr	rt_print
+	move.l	rt_grants,d7
+	bsr	rt_print_hex8
+	lea	msg_slash,a0
+	bsr	rt_print
+	move.l	smkx_ppu_stat+4*11,d7	; PPU_ST_BANDED
+	bsr	rt_print_hex8
 	lea	msg_rtime,a0
 	bsr	rt_print
 	move.l	rt_renders,d7
@@ -2242,21 +2394,17 @@ rt_apu_write:
 .done:	rts
 
 ; rt_m7_mark: d4.w = first VRAM word, d3.l = bytes; marks every page the
-; word copy touches, for the tile-row cache and the DSP programs.
+; word copy touches as written since the render copy (rt_vram_sync).
 ; Preserves all registers.
 rt_m7_mark:
-	movem.l	d2/d6-d7/a0-a2,-(sp)
+	movem.l	d2/d6-d7/a0,-(sp)
 	move.w	d4,d6
 	move.l	d3,d7
 	lsr.l	#1,d7			; words
 	beq.s	.x
-	lea	rt_m7_dirty,a1
-	lea	rt_vram_dirty,a2
-	lea	rt_plan_dirty,a0
+	lea	rt_vr_dirty,a0
 .pg:	move.w	d6,d2
 	lsr.w	#8,d2
-	st	(a2,d2.w)
-	st	(a1,d2.w)
 	st	(a0,d2.w)
 	moveq	#0,d2
 	move.b	d6,d2
@@ -2266,7 +2414,65 @@ rt_m7_mark:
 	andi.w	#$7fff,d6
 	sub.l	d2,d7
 	bgt.s	.pg
-.x:	movem.l	(sp)+,d2/d6-d7/a0-a2
+.x:	movem.l	(sp)+,d2/d6-d7/a0
+	rts
+
+; rt_vram_sync: the render copy of VRAM (rt_vram_r) takes the pages the
+; game wrote since the last sync, and they count as changed for the DSP
+; uploads, the planner and the fast composer's tile rows (rt_m7_dirty,
+; rt_plan_dirty, rt_vram_dirty). Called where a frame's inputs are fixed
+; (the frame's registers, OAM and CGRAM are copied at its start): the render
+; work spans game frames that stream new sprite graphics, and read them
+; under the old OAM before (scrambled sprites). From F030CT. When the frame
+; has HDMA, the low 8 KiB of WRAM are copied as well (rt_wram_lo): DKC's HDMA
+; tables (scroll, colours, windows) are all there, and the game writes the
+; next frame's while this one is planned. Preserves all registers.
+rt_vram_sync:
+	movem.l	d0-d5/a0-a5,-(sp)
+	tst.b	rt_io_start+$220C	; HDMAEN
+	beq.s	.nohdma
+	lea	smkx_wram,a0
+	lea	rt_wram_lo,a1
+	move.w	#$2000/32-1,d0
+.lo:	rept	8
+	move.l	(a0)+,(a1)+
+	endr
+	dbra	d0,.lo
+.nohdma:
+	lea	rt_vr_dirty,a2
+	lea	rt_m7_dirty,a3
+	lea	rt_plan_dirty,a4
+	lea	rt_vram_dirty,a5
+	moveq	#0,d1			; page
+.pg:	tst.b	(a2,d1.w)
+	beq.s	.next
+	sf	(a2,d1.w)
+	move.l	d1,d2
+	lsl.l	#8,d2
+	add.l	d2,d2			; 512 bytes a page
+	lea	rt_vram,a0
+	adda.l	d2,a0
+	lea	rt_vram_r,a1
+	adda.l	d2,a1
+	moveq	#0,d3			; what differs
+	moveq	#512/16-1,d0
+.cp:	rept	4
+	move.l	(a0)+,d4
+	move.l	(a1),d5
+	eor.l	d4,d5
+	or.l	d5,d3
+	move.l	d4,(a1)+
+	endr
+	dbra	d0,.cp
+	tst.l	d3
+	beq.s	.next			; written with what it held: no upload, no plan is stale
+	st	(a3,d1.w)
+	st	(a4,d1.w)
+	st	(a5,d1.w)
+.next:	addq.w	#1,d1
+	cmpi.w	#128,d1
+	bcs.s	.pg
+	movem.l	(sp)+,d0-d5/a0-a5
 	rts
 
 ; The VRAM read prefetch: the word at rt_vmadd, loaded when the address is
@@ -2867,6 +3073,7 @@ dump_blocks:
 	dc.l	0
 msg_quit:		dc.b	"SMKX: quit (Esc)",10,0
 msg_c2p:		dc.b	" c2p ",0
+msg_grants:		dc.b	" grants ",0
 msg_wram_at:		dc.b	"SMKX: WRAM at $",0
 msg_dbr:		dc.b	" dbr ",0
 msg_text_at:		dc.b	", text at $",0
@@ -2903,6 +3110,7 @@ rt_old_acia:	ds.l	1
 rt_clut:	ds.l	256		; Videl palette for the next VBL (smkx_render)
 rt_clut_ready:	ds.b	1
 rt_vram_dirty:	ds.b	128		; per 256-word VRAM page, for the tile-row cache
+rt_vr_dirty:	ds.b	128		; ... written since the render copy (rt_vram_sync)
 	even
 rt_pad:		ds.w	1		; SNES buttons, $4219 << 8 | $4218
 rt_script_pad:	ds.w	1
@@ -2963,7 +3171,16 @@ rt_rstate:	ds.b	1	; render work: 0 none, 1 asked for, 2 started
 rt_in_render:	ds.b	1	; the CPU runs the render context
 rt_snapdue:	ds.b	1	; a snapshot waits for the render work
 rt_snapnow:	ds.b	1	; this sync render writes the snapshot
+rt_share_new:	ds.b	1	; a VBL was given: the window's idle time is counted from the next WAI on
+rt_snapasync:	ds.b	1	; the picture in work is to be a snapshot (rt_snap_inputs)
 	even
+rt_nrefsnap:	ds.w	1	; refused frames written (rt_snap_refused)
+	ifne	SMKX_SNAP_ASYNC
+rt_snap_frame:	ds.l	1
+rt_snap_planes:	ds.l	1	; in the image: the planes' place
+rt_snap_end:	ds.l	1
+rt_snap_image:	ds.b	$48000
+	endif
 rt_main_sp:	ds.l	1	; the game, saved in rt_wai
 rt_rctx_sp:	ds.l	1	; the render context, saved by the VBL
 ; rt_print_times prints these seven in this order
@@ -2976,6 +3193,9 @@ rt_t_render:	ds.l	1
 rt_t_vbl:	ds.l	1
 rt_t0:		ds.l	1
 rt_t_start:	ds.l	1
+rt_share_vbl:	ds.l	1	; the render work's window (rt_wai): rt_vblcount at its start
+rt_share_idle:	ds.l	1	; ... and rt_t_main
+rt_grants:	ds.l	1	; VBLs taken from the game for the work
 rt_wait_t0:	ds.l	1
 rt_wait_vbl0:	ds.l	1
 rt_now_last:	ds.l	1
@@ -3010,7 +3230,8 @@ rt_lotab:	ds.l	256
 rt_hitab:	ds.l	256
 rt_io:		ds.b	$6000		; shadows of $2000-$7FFF
 rt_vram:	ds.b	$10000
-rt_vram_r	equ	rt_vram
+rt_vram_r:	ds.b	$10000	; the renderers' copy (rt_vram_sync)
+rt_wram_lo:	ds.b	$2000	; ... of WRAM $0000-$1FFF, where the HDMA tables are
 rt_cgram:	ds.b	512
 rt_oam:		ds.b	544
 rt_cgram_start:	ds.b	512

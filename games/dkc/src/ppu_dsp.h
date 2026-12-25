@@ -170,10 +170,16 @@ typedef struct {
                                              7 Mode 7 with windows (planar), 8 too
                                              many stream words; smkx_tc.c: 9 the
                                              stream longer than the program's */
-    int band0, band1;                     /* input, tc: only rows [band0, band1)
-                                             are drawn (the DSP's BAND command):
-                                             need, fmt and the counts cover
-                                             those; 0, 0: the whole frame */
+    int band0, band1;                     /* input: only rows [band0, band1)
+                                             are drawn (tc: the DSP's BAND command;
+                                             the tile programs: the LC build with
+                                             the band's rows in its mask): need,
+                                             fmt, the page counts and the stream
+                                             cover those; 0, 0: the whole frame */
+    int keepreloc;                        /* input, a band of the tile programs:
+                                             subreloc and subk are the whole
+                                             frame's (its plan left them here), not
+                                             found again from the band's rows */
     /* Colour math the palette can show exactly: every visible row applies
      * the fixed colour the same way (CGWSEL: always, no clip, the fixed
      * colour or an empty sub screen), and the CGRAM entries it changes are

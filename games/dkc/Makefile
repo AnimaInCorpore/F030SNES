@@ -15,7 +15,9 @@ endif
 ARCADE_TOOLS := ../../../F030Arcade/third_party
 VASM := $(ARCADE_TOOLS)/vasm/vasmm68k_mot
 VLINK := $(ARCADE_TOOLS)/vlink/vlink
-HATARI := ../../../F030Arcade/third_party/hatari/build/src/hatari
+# The patched build: build/ on macOS and Linux, build-ucrt64/ on Windows.
+HATARI := $(firstword $(wildcard $(ARCADE_TOOLS)/hatari/build/src/hatari $(ARCADE_TOOLS)/hatari/build-ucrt64/src/hatari.exe) \
+  $(ARCADE_TOOLS)/hatari/build/src/hatari)
 CROSS_CC ?= ../../../cross-mint/bin/m68k-atari-mintelf-gcc
 GAME_SOURCE := third_party/Donkey-Kong-Country-1-Disassembly/DKC1
 # The ROM as the user supplied it: .sfc, .smc or a ZIP holding one.
@@ -41,9 +43,16 @@ DKCX_FRAMES ?= 0
 # 0: no rendering at all (timing and reference runs). Otherwise the render context asks for a composition at every
 # VBL and works in the game's idle time, which is the throttle (there is no render interval to set).
 DKCX_RENDER ?= 1
+# Where the game leaves less idle time than that, a waiting picture gets one VBL in so many and the game's frame starts
+# a VBL later (falcon/smkx_rt.s, rt_wai); 0: never.
+DKCX_SHARE ?= 3
 DKCX_SNAP_EVERY ?= 0
 # ... only from frame n on (a window of consecutive real frames)
 DKCX_SNAP_FROM ?= 0
+# 1: the snapshots are pictures drawn beside the game, with the inputs they were asked for (Axxxxxxx.BIN), instead of
+# drawn with everything stopped: they show what the game changes under the renderer. Also written, in every build with
+# snapshots: the frames the DSP renderer refused (Rxxxxxxx.BIN).
+DKCX_SNAP_ASYNC ?= 0
 # Dnnnnnnn.BIN before game frame n, then every k frames, c in all, then
 # quit (tools/smkx/refcmp.py).
 DKCX_DUMP_AT ?= 0
@@ -55,8 +64,11 @@ DKCX_DUMP_HIT ?= 1
 DKCX_M7_DSP ?= 1
 # Blocks of this many groups or more go to the blitter (hog mode); 100000: CPU only
 DKCX_LC_BLIT_MIN ?= 24
-# 0: the list compositor is off (the DSP renderer draws every frame)
-DKCX_LC ?= 1
+# 1: the list compositor draws the frames it covers. 0 by default: the whole-frame DSP renderer shows about twice the
+# pictures a second (analysis/dkc.md, 2026-12-25).
+DKCX_LC ?= 0
+# 1: a check: every tile frame of the DSP renderer goes in bands (src/smkx_ppu.c), not only those with too many pages
+DKCX_BANDS ?= 0
 # 0: release build without per-call diagnostics (call sites, samples)
 DKCX_DIAG ?= 1
 DKCX_PROFILE_FROM ?= 0
@@ -71,7 +83,7 @@ $(DKCX)/sources.txt: $(DKCX_PY) $(wildcard $(GAME_SOURCE)/*.asm) $(ROM_PREREQUIS
 dkcx-source: $(DKCX)/sources.txt
 
 # The video adapter's C code, cross-compiled freestanding for the 68030.
-CROSS_CFLAGS := -DLC_PROF -DLC_ON=$(DKCX_LC) -DSMKX_LC=$(DKCX_LC) -DLC_FIXED=0 -DLC_BLIT_MIN=$(DKCX_LC_BLIT_MIN) -m68030 -O2 -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns \
+CROSS_CFLAGS := -DLC_PROF -DLC_ON=$(DKCX_LC) -DSMKX_LC=$(DKCX_LC) -DLC_FIXED=0 -DLC_BLIT_MIN=$(DKCX_LC_BLIT_MIN) -DSMKX_BANDS=$(DKCX_BANDS) -DSMKX_SNAP_EVERY=$(DKCX_SNAP_EVERY) -DSMKX_SNAP_ASYNC=$(DKCX_SNAP_ASYNC) -m68030 -O2 -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns \
   -fomit-frame-pointer -nostdlib -Wall -Wextra -Isrc
 # 256 colours in eight planes: the DSP renderer (from F030CT: ppu.asm,
 # smkx_ppu.c, ppu_dsp_plan.c) composes, ppu_fast.c (from F030SMW) where the
@@ -79,7 +91,7 @@ CROSS_CFLAGS := -DLC_PROF -DLC_ON=$(DKCX_LC) -DSMKX_LC=$(DKCX_LC) -DLC_FIXED=0 -
 DKCX_C_OBJ := $(DKCX)/snes_ppu.o $(DKCX)/ppu_fast.o $(DKCX)/smkx_video.o $(DKCX)/smkx_m7.o \
   $(DKCX)/m7_plan.o $(DKCX)/smkx_ppu.o $(DKCX)/ppu_dsp_plan.o $(DKCX)/lc_plan.o $(DKCX)/smkx_lc.o
 
-$(DKCX)/smkx_video.o $(DKCX)/smkx_lc.o: $(DKCX)/flags.stamp
+$(DKCX)/smkx_video.o $(DKCX)/smkx_lc.o $(DKCX)/smkx_ppu.o: $(DKCX)/flags.stamp
 
 $(DKCX)/%.o: src/%.c src/snes_ppu.h src/ppu_internal.h src/ppu_fast.h src/smkx_m7.h src/m7_plan.h \
   src/smkx_ppu.h src/ppu_dsp.h src/smkx_prof.h src/lc_plan.h | $(DKCX)/sources.txt
@@ -90,7 +102,7 @@ DKCX_FLAGS := FRAMES=$(DKCX_FRAMES) RENDER=$(DKCX_RENDER) \
   SNAP_EVERY=$(DKCX_SNAP_EVERY) SNAP_FROM=$(DKCX_SNAP_FROM) M7_DSP=$(DKCX_M7_DSP) \
   LC_BLIT_MIN=$(DKCX_LC_BLIT_MIN) LC=$(DKCX_LC) PROFILE_FROM=$(DKCX_PROFILE_FROM) DIAG=$(DKCX_DIAG) DUMP_AT=$(DKCX_DUMP_AT) \
   DUMP_EVERY=$(DKCX_DUMP_EVERY) DUMP_COUNT=$(DKCX_DUMP_COUNT) DUMP_PC=$(DKCX_DUMP_PC) \
-  DUMP_HIT=$(DKCX_DUMP_HIT)
+  DUMP_HIT=$(DKCX_DUMP_HIT) SHARE=$(DKCX_SHARE) BANDS=$(DKCX_BANDS) SNAP_ASYNC=$(DKCX_SNAP_ASYNC)
 $(DKCX)/flags.stamp: FORCE | $(DKCX)/sources.txt
 	@test "$$(cat $@ 2>/dev/null)" = "$(DKCX_FLAGS)" || echo "$(DKCX_FLAGS)" > $@
 
@@ -155,7 +167,7 @@ $(DKCX)/DKCX.TOS: $(DKCX)/sources.txt falcon/smkx_rt.s falcon/smkx_rt.i falcon/s
 	  -DSMKX_RENDER=$(DKCX_RENDER) -DSMKX_SNAP_EVERY=$(DKCX_SNAP_EVERY) -DSMKX_SNAP_FROM=$(DKCX_SNAP_FROM) \
 	  -DSMKX_M7_DSP=$(DKCX_M7_DSP) -DSMKX_PROFILE_FROM=$(DKCX_PROFILE_FROM) -DSMKX_DIAG=$(DKCX_DIAG) -DSMKX_DUMP_AT=$(DKCX_DUMP_AT) \
 	  -DSMKX_DUMP_EVERY=$(DKCX_DUMP_EVERY) -DSMKX_DUMP_COUNT=$(DKCX_DUMP_COUNT) \
-	  -DSMKX_DUMP_PC=$(DKCX_DUMP_PC) -DSMKX_DUMP_HIT=$(DKCX_DUMP_HIT) \
+	  -DSMKX_DUMP_PC=$(DKCX_DUMP_PC) -DSMKX_DUMP_HIT=$(DKCX_DUMP_HIT) -DSMKX_SHARE=$(DKCX_SHARE) -DSMKX_SNAP_ASYNC=$(DKCX_SNAP_ASYNC) \
 	  -o $(DKCX)/rt.o falcon/smkx_rt.s
 	$(VASM) -Felf -m68030 -quiet -nowarn=62 -o $(DKCX)/tables.o $(DKCX)/smkx_tables.s
 	$(VASM) -Felf -m68030 -quiet -nowarn=62 -o $(DKCX)/input.o $(DKCX)/input.s

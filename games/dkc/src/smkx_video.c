@@ -5,8 +5,15 @@
  *     it works on while the game runs, and smkx_render reports the frame
  *     when it is in the back buffer;
  *   - the CPU (ppu_fast.c, then ppu_c2p8) when the DSP cannot take a frame
- *     (Mode 7 rows, too many VRAM pages) or there is no DSP route.
- * Both run in the game's idle time (smkx_render_start). The Videl palette
+ *     (BG modes 3-6, Mode 7 rows mixed with others) or there is no DSP
+ *     route. Such a picture takes up to 14 s of a busy scene, so a refused
+ *     frame is left out while the next ones may be drawn (REFUSED_MAX);
+ *     a tile frame with too many VRAM pages goes to the DSP in bands
+ *     (src/smkx_ppu.c).
+ * Both run in the game's idle time (smkx_render_start), or in a VBL of
+ * every few where the game leaves none (falcon/smkx_rt.s, rt_wai), from the
+ * inputs of the VBL that asked for the picture: registers, OAM, CGRAM and
+ * copies of VRAM and the HDMA tables (rt_vram_sync). The Videl palette
  * is the frame's CGRAM, which the runtime loads at the VBL that shows the
  * new screen base.
  * Freestanding (m68k-atari-mintelf-gcc -ffreestanding). */
@@ -15,7 +22,8 @@
 #include "smkx_ppu.h"
 #include "lc_plan.h"
 
-extern uint8_t rt_vram[], rt_cgram_start[], rt_oam[], rt_io_start[], rt_sram[];
+extern uint8_t rt_wram_lo[];         /* WRAM $0000-$1FFF as of the frame's start */
+extern uint8_t rt_vram_r[], rt_cgram_start[], rt_oam[], rt_io_start[], rt_sram[];
 extern uint32_t rt_noamseg;
 extern PpuOamSeg rt_oamseg[];
 extern uint8_t smkx_wram[], smkx_rom[];
@@ -24,7 +32,7 @@ extern PpuWrite rt_irqlog[];
 extern uint16_t rt_nirqlog;
 extern uint32_t rt_clut[256];
 extern volatile uint8_t rt_clut_ready;
-extern uint8_t rt_vram_dirty[128];  /* VRAM pages written since the last render */
+extern uint8_t rt_vram_dirty[128];  /* pages of rt_vram_r that changed since the last render */
 extern volatile uint8_t rt_snapdue; /* a snapshot waits for the render work to end */
 extern uint8_t rt_m7_route;         /* the DSP -> DMA record route is ours */
 
@@ -34,8 +42,11 @@ extern int smkx_lc_busy(void);
 extern int smkx_lc_active(void);
 extern void smkx_lc_pump(void);
 extern void smkx_lc_set_depth(int d);
+#ifndef SMKX_SNAP_ASYNC
+#define SMKX_SNAP_ASYNC 0           /* 1: snapshots of pictures drawn beside the game (DKCX_SNAP_ASYNC) */
+#endif
 #ifndef LC_ON
-#define LC_ON 1
+#define LC_ON 0
 #endif
 uint32_t smkx_vid_stat[8];          /* render_start calls, forced-blank skips, lc handled, lc refused, dsp, cpu, cpu ticks, poll calls */
 static int lc_on = LC_ON;           /* the list compositor draws the frames it covers (DKCX_LC=0: not) */
@@ -83,16 +94,35 @@ static void make_clut(void)
     make_clut_from(rt_cgram_start, rt_io_start[0x100]);
 }
 
+/* The bus the HDMA tables are read through: ppu_abus_hirom's, with the low 8 KiB of WRAM from the copy taken with the
+ * frame's other inputs (rt_vram_sync). */
+static uint8_t frame_abus(uint32_t a, void *ctx)
+{
+    uint32_t bank = (a >> 16) & 0xFF, off = a & 0xFFFF;
+    if (off < 0x2000 && (bank == 0x7E || (bank & 0x7F) < 0x40)) return rt_wram_lo[off];
+    return ppu_abus_hirom(a, ctx);
+}
+
+static const uint8_t *frame_aptr(uint32_t a, void *ctx, uint32_t *len)
+{
+    uint32_t bank = (a >> 16) & 0xFF, off = a & 0xFFFF;
+    if (off < 0x2000 && (bank == 0x7E || (bank & 0x7F) < 0x40)) {
+        *len = 0x2000 - off;
+        return rt_wram_lo + off;
+    }
+    return ppu_aptr_hirom(a, ctx, len);
+}
+
 static void input(PpuInput *in)
 {
-    in->vram = rt_vram;
+    in->vram = rt_vram_r;
     in->cgram = rt_cgram_start;
     in->oam = rt_oam;
     in->io = rt_io_start;
     in->bgofs = rt_bgofs_start;
     in->m7 = rt_m7_start;
     in->m7ofs = rt_m7ofs_start;
-    in->abus = ppu_abus_hirom;
+    in->abus = frame_abus;
     in->ctx = &bus;
     in->log = rt_irqlog;
     in->nlog = rt_nirqlog;
@@ -101,7 +131,7 @@ static void input(PpuInput *in)
     in->oamseg = rt_oamseg;
     in->noamseg = (int)rt_noamseg;
     in->m7sink = 0;
-    in->aptr = ppu_aptr_hirom;
+    in->aptr = frame_aptr;
 }
 
 /* The frame in the back buffer (composed, or on its way from the DSP): its
@@ -109,6 +139,15 @@ static void input(PpuInput *in)
 static uint8_t back_cgram[512], back_inidisp;
 static int dsp_state;               /* 0 not booted, 1 ready, -1 unusable */
 static int inflight;
+static int lc_loaded;               /* the program in the DSP is the list compositor's own (frames in bands use its builds too) */
+
+/* Frames the DSP refused in a row that are left out before the CPU draws one: many refusals last a frame or two (a
+ * scene being set up). After a picture of the CPU's the next refused frame is drawn by it at once. (F030CT) */
+#define REFUSED_MAX 8
+static int refusals;
+#if SMKX_SNAP_EVERY
+extern void rt_snap_refused(void);  /* smkx_rt.s: the refused frame's inputs as R*.BIN */
+#endif
 
 static void keep_palette(void)
 {
@@ -146,15 +185,18 @@ static int start_dsp(uint16_t *screen, const PpuInput *in)
     if (!rt_m7_route || dsp_state < 0) return 0;
     int k = smkx_ppu_plan(in);
     if (k < 0) return 0;
-    if (k != smkx_ppu_loaded()) {
+    if (k != smkx_ppu_loaded() || lc_loaded) {
+        lc_loaded = 0;
         if (!smkx_ppu_boot(k)) {
             dsp_state = -1;                 /* no answer from the DSP: the CPU from now on */
             return 0;
         }
         dsp_state = 1;
     }
-    smkx_ppu_send(screen);
     keep_palette();
+    smkx_ppu_palette(back_cgram);           /* colour math the palette shows, the sub screen's lightened copies */
+    if (!smkx_ppu_send(screen)) return 0;   /* a later band did not fit */
+    refusals = 0;
     inflight = 1;
     return 1;
 }
@@ -166,13 +208,18 @@ static int start_dsp(uint16_t *screen, const PpuInput *in)
 static int lc_try(const PpuInput *in, int sync)
 {
     if (!lc_on || !rt_m7_route || dsp_state < 0) return -1;
-    if (smkx_ppu_loaded() != DSP_KERNEL_LC && smkx_ppu_loaded() != DSP_KERNEL_LCW) {
+    if (!lc_loaded || (smkx_ppu_loaded() != DSP_KERNEL_LC && smkx_ppu_loaded() != DSP_KERNEL_LCW)) {
         if (!lc_covers(in)) return -1;              /* the DSP is booted into the compositor only for a frame it covers */
         if (!smkx_lc_boot()) {
             lc_on = 0;
             return -1;
         }
+        lc_loaded = 1;
     }
+    PpuInput live = *in;                                     /* its jobs copy WRAM themselves */
+    live.abus = ppu_abus_hirom;
+    live.aptr = ppu_aptr_hirom;
+    in = &live;
     if (sync) {
         smkx_lc_set_depth(1);
         while (smkx_lc_busy()) smkx_lc_render(in);          /* the jobs planned ahead come first */
@@ -197,12 +244,28 @@ static int lc_try(const PpuInput *in, int sync)
 int smkx_render_poll(void)
 {
     smkx_vid_stat[7]++;
-    if (rt_snapdue) return 0;                                /* let the work end: the snapshot is next */
+    if (rt_snapdue && !SMKX_SNAP_ASYNC) return 0;            /* let the work end: the snapshot is next */
     if (smkx_lc_active() || smkx_lc_busy()) return -1;       /* the list compositor wants a call every frame */
     if (!inflight) return -1;
     if (!smkx_ppu_done()) return 0;
     inflight = 0;
     return 1;
+}
+
+/* The VBL, before it asks for a picture: 0 when this frame's inputs are not a picture's. A frame that starts in forced
+ * blank is, while the game runs behind, its own V-blank part (rt_wai blanks the screen, the handler shows it again when
+ * its uploads are done): VRAM and OAM are half made then, and the picture would be black. After BLANK_MAX such frames
+ * in a row the screen really is blank. */
+#define BLANK_MAX 4
+int smkx_render_ready(void)
+{
+    static int blanks;
+    if (!(rt_io_start[0x100] & 0x80) || rt_nirqlog) {
+        blanks = 0;
+        return 1;
+    }
+    if (smkx_lc_active() || smkx_lc_busy()) return 1;       /* (it knows them, and finishes its jobs in the call) */
+    return blanks < BLANK_MAX ? blanks++, 0 : 1;
 }
 
 /* 1 when screen holds a new frame to show now; 0 when the DSP composes it
@@ -227,6 +290,15 @@ int smkx_render_start(uint16_t *screen)
     if (start_dsp(screen, &in)) {
         smkx_vid_stat[4]++;
         return 0;
+    }
+    if (rt_m7_route && dsp_state >= 0) {            /* refused */
+#if SMKX_SNAP_EVERY
+        rt_snap_refused();
+#endif
+        if (refusals < REFUSED_MAX) {
+            refusals++;
+            return 0;                               /* the picture on screen stays; the next frame is asked for */
+        }
     }
     smkx_vid_stat[5]++;
     uint32_t t0 = *(volatile uint32_t *)0x4BA;

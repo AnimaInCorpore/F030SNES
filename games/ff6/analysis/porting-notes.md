@@ -3885,6 +3885,7 @@ Found building SMK's race program (games/smk `analysis/race-program.md`, `falcon
   register loaded by a parallel move is used as an address only from the second instruction after.
 
 Status here: not in this copy: `falcon/dsp/ppu.asm`'s `tx_isr` is CT's long interrupt, and so are `tc.asm`'s and `tcbench.asm`'s. To take the ring over: the two vectors, the writer's batch end and room check (games/smk `race.asm`, `batch` and `room`) and CRB values with this copy's RE state. The Mode 7 kernel here is `smkx_m7dsp.s` / `M7K`: compare its cycles a pixel first.
+
 ## From games/ct, 2026-12-25: one refused frame froze the picture for up to 38 s; frames in bands, a retry, a starved sound driver
 
 Found in CT's attract demo (18,000 frames, patched Hatari `v2.6.1-devel (Dec 23 2026)`, emulated; `games/ct/analysis/ct.md`,
@@ -3960,3 +3961,34 @@ of 25 possible. Figures: patched Hatari `v2.6.1-devel (Dec 23 2026)`, commit `a3
    good reasons: bytes below the stack pointer, the sound mailbox, and a counter fed by the SNES's sprite-overflow flag (`$213E`).
 
 Status here: (1) **not yet in this copy**: take over the branch in `loc()`; whether this port has such operands was not looked at (no translated code at hand). (2) not taken over. (3): this port's `src/smkx_apu.c` does not have it; worth a look if a change of music stops the game.
+
+## From games/dkc, 2026-12-25: a picture that starved, inputs that changed under the renderer, and a snapshot that shows it
+
+Found in Donkey Kong Country's release build (9,000 VBLs, patched Hatari `v2.6.1-devel (Dec 23 2026)`, emulated, not a physical
+Falcon; `games/dkc/analysis/dkc.md`, "Pictures in the level"). The first level showed one or two pictures in ten seconds while the game
+ran, and moving sprites in the intro were torn into 8x8 pieces. Now: 0.89 instead of 0.17 pictures a second in the level.
+
+1. **Render work that only gets idle time can starve.** DKC composed only while the game waited at WAI, and the level's code takes the
+   whole VBL. Recognised by the status line: `rt_rstate` stayed 2, `renders` stood still, the WAI idle time was about 0. Fix
+   (`falcon/smkx_rt.s`, `rt_wai`, `DKCX_SHARE`): the work is sure of one VBL's time in three; idle time counts towards it, so scenes that
+   idle lose nothing. One in 2, 3, 4: 1.11, 0.89, 0.62 pictures and 30.9, 36.0, 39.9 game frames a second.
+2. **A picture planned over several game frames needs copies of all its inputs.** Registers, OAM and CGRAM were copied, VRAM was read
+   live: sprites came out with the next frame's graphics. `rt_vram_sync` (F030CT's) fixes that. **The HDMA tables in WRAM are inputs
+   too**: with VRAM copied, 99 of 208 pictures still differed, by one-pixel shifts of layers scrolled per line. DKC's tables are all below
+   `$2000`, so those 8 KiB are copied at the same place (`rt_wram_lo`; `frame_abus`, `frame_aptr` in `src/smkx_video.c`); now 206 of 206 are exact.
+3. **Why no snapshot had shown it**: `SNAP_EVERY` stops the game, draws, and writes. `DKCX_SNAP_ASYNC=1` copies a picture's inputs when it is
+   asked for and adds the planes when that picture goes up (`rt_snap_inputs`, `rt_snap_async`, files `A*.BIN`). Every port that composes beside
+   the game should have this check.
+4. **The list compositor against the whole-frame renderer**, same input: 304 pictures against 615. Off by default in DKC now.
+5. **A frame that starts in forced blank** while the game runs behind is often its own V-blank part, not a picture: it is not asked for, up to
+   4 in a row (`smkx_render_ready`).
+6. **Windows**: `sources.txt` written with CR LF breaks the assembly ("could not open smk_code_000.s"): `newline="\n"` in
+   `tools/smkx/__main__.py`.
+7. `ppu_snap` compares with a reference that does not know the palette blocks relocated for sub-screen rows, and reports such frames
+   as wrong; `dsp_snap` plans first and is the judge for them.
+
+Status here: (1) does not apply: this runtime already gives waiting work the CPU after `RWAIT` = 3 frames without idle time. (2) VRAM: in this
+copy (`rt_vram_sync`); **HDMA tables: not yet in this copy**, `src/smkx_video.c` reads WRAM live (`in->abus = ppu_abus_hirom`). Which addresses this
+game's tables have was not looked at; take over `rt_wram_lo` and the two bus functions if they are in low WRAM, and look for one-pixel shifts
+in layers scrolled per line. (3) **not yet in this copy**, and the way to find out: `rt_snap_inputs`, `rt_snap_async` in `falcon/smkx_rt.s`,
+`SMKX_SNAP_ASYNC` in `src/smkx_video.c` and the Makefile. (4) off by default here already. (5) not looked at. (6) **not yet in this copy**: one line in `tools/smkx/__main__.py`, needed only for builds on Windows.
