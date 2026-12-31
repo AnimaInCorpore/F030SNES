@@ -229,7 +229,8 @@ rm_w:	move	r6,x0			; queued: (writer - reader) mod 1024
 	sub	x0,a
 	move	#>1023,x0
 	and	x0,a
-	cmp	y1,a
+	move	a1,a			; (and leaves a2: negative once the writer
+	cmp	y1,a			; has wrapped below the reader)
 	jgt	rm_w
 	rts
 

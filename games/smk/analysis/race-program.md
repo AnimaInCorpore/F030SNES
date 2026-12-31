@@ -41,13 +41,14 @@ random slot table per frame (every plane bit set somewhere). Also the
 reference's samples over those rows. RACETEST.TOS (`src/racetest.c`,
 `falcon/racetest.s`) uploads the frame's Mode 7 VRAM and slot tables, sends
 each row's segments over the host port, records the DSP's output by DMA
-and compares; then it times the frame's rows, drawn only and drawn and
-sent.
+and compares. It sends each frame once more with record started late: nine
+rows arrive while nothing is taken, the ring holds eight, so the DSP must
+wait. Then it times the frame's rows, drawn only and drawn and sent.
 
 The four default frames (1P frames 2400 and 2700, 2P frames 2500 and
 2800): 714 rows, M7SEL $C0 on every one (outside the map: tile 0), 61% of
 the pixels in INSIDE segments, 39% TILE0, no FILL. **No differing word,
-the samples equal.**
+the samples equal**, and none with the late record (2026-12-31).
 
 ### How it draws
 
@@ -83,8 +84,17 @@ the samples equal.**
   The frame's first word goes out polled (Hatari raises the transmit
   interrupt only once record has taken a word, as F030CT found). Writing
   CRB with TE kept on only changes TIE (Hatari `dsp_core_ssi_configure`).
+- **The ring's wait, fixed 2026-12-31:** `room` compared (writer - reader)
+  and 1023 as a whole accumulator, but `and` leaves A2. Once the writer had
+  wrapped below the reader the count was negative, so it never waited and
+  would have overwritten rows not yet sent. The normal test does not show it:
+  the DSP draws more slowly than the link sends, the ring never fills. With
+  record started late the old program lost rows (record never finished).
+  `move a1,a` after the `and`; no measurable cost (74.9 against 75.0 ms a
+  frame drawn and sent, the same test, patched Hatari v2.6.1-devel of
+  Dec 31 2026, `6754f703`).
 
-The program is the 512-word boot image (491 words) plus 88 words beyond
+The program is the 512-word boot image (492 words) plus 88 words beyond
 it (SLOTS, VRAM7, TABLES: the host transfer paces them anyway), loaded with
 LOAD. The vector area holds PING, OPTIONS and PEEK: only the transmit
 interrupt is enabled.

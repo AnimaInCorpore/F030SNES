@@ -2,7 +2,8 @@
  * R1) on the Falcon in the patched Hatari. Every row of the packed test
  * frames (tools/race_pack.c: race snapshots, the reference's planes with
  * OBJ off) is drawn by the DSP and compared word for word, the samples
- * too; then each frame's rows are timed, drawn only (OPTIONS 1) and drawn
+ * too; once more with record started late, when the DSP's output ring is
+ * full; then each frame's rows are timed, drawn only (OPTIONS 1) and drawn
  * and sent over the SSI. Freestanding: falcon/racetest.s is the glue. */
 #include <stdint.h>
 #include "smkx_prof.h"
@@ -40,6 +41,7 @@ static uint32_t us_of(uint32_t units) { return units * 625u / 24u; }
 #define ROWB (4 + RP_SEGS * SEGB + 20 + 128)
 #define FRAMEB (8 + 256 + 32768 + 1024)  /* before the rows */
 #define MAXROWS 224
+#define HELD 9                           /* rows sent before a late record: one more than the ring holds */
 
 static uint16_t rec[MAXROWS * 64 + 256 + 64];
 
@@ -85,9 +87,35 @@ static void send_rows(const uint8_t *row, uint32_t n)
 
 static int wait_record(void)
 {
-    uint32_t spin = 0;
-    while (!pt_record_done() && ++spin < 40000000) {}
-    return spin >= 40000000;
+    uint32_t t = prof_now();                    /* a frame takes under 0.1 s: 2 s are enough */
+    while (!pt_record_done())
+        if (prof_now() - t > 76800) return 1;
+    return 0;
+}
+
+/* The recorded rows against the pack: the differing words, the first one's index */
+static uint32_t differing(const uint8_t *row, uint32_t n, uint32_t *first)
+{
+    uint32_t d = 0;
+    for (uint32_t r = 0; r < n; r++) {
+        const uint8_t *want = row + r * ROWB + 4 + RP_SEGS * SEGB + 20;
+        for (uint32_t i = 0; i < 64; i++)
+            if (rec[r * 64 + i] != be16(want + 2 * i) && !d++) *first = r * 64 + i;
+    }
+    return d;
+}
+
+static void print_first(const uint8_t *row, uint32_t first)
+{
+    uint32_t r = first / 64, i = first % 64;
+    pt_print(" first: row ");
+    pt_hex(be16(row + r * ROWB));
+    pt_print(" word ");
+    pt_hex(i);
+    pt_print(" got ");
+    pt_hex(rec[first]);
+    pt_print(" want ");
+    pt_hex(be16(row + r * ROWB + 4 + RP_SEGS * SEGB + 20 + 2 * i));
 }
 
 void *memcpy(void *d, const void *s, unsigned long n)
@@ -149,15 +177,7 @@ int racetest_main(void)
             pt_print("\n");
             return 1;
         }
-        uint32_t d = 0, first = 0xFFFFFFFF;
-        for (uint32_t r = 0; r < n; r++) {
-            const uint8_t *want = row + r * ROWB + 4 + RP_SEGS * SEGB + 20;
-            for (int i = 0; i < 64; i++)
-                if (rec[r * 64 + i] != be16(want + 2 * i)) {
-                    if (first == 0xFFFFFFFF) first = r * 64 + (uint32_t)i;
-                    d++;
-                }
-        }
+        uint32_t first = 0, d = differing(row, n, &first);
         uint32_t h = 0;
         for (int i = 0; i < 256; i++) h += rec[n * 64 + (uint32_t)i] != (uint16_t)be32(hist + 4 * i);
         bad += d + h;
@@ -170,18 +190,33 @@ int racetest_main(void)
         pt_hex(d);
         pt_print(" samples ");
         pt_hex(h);
-        if (d) {
-            uint32_t r = first / 64, i = first % 64;
-            pt_print(" first: row ");
-            pt_hex(be16(row + r * ROWB));
-            pt_print(" word ");
-            pt_hex(i);
-            pt_print(" got ");
-            pt_hex(rec[first]);
-            pt_print(" want ");
-            pt_hex(be16(row + r * ROWB + 4 + RP_SEGS * SEGB + 20 + 2 * i));
-        }
+        if (d) print_first(row, first);
         pt_print("\n");
+
+        /* record starts late: the ring fills and the DSP has to wait with row
+         * HELD until there is room (the host port holds nothing back: that row
+         * is read before the wait) */
+        memset(rec, 0, n * 64 * 2);
+        uint32_t held = n < HELD ? n : HELD;
+        send_rows(row, held);
+        for (uint32_t t = prof_now(); prof_now() - t < 768;) {}     /* 20 ms */
+        pt_record(rec, n * 64 * 2);
+        send_rows(row + held * ROWB, n - held);
+        if (wait_record()) {
+            pt_print("RACETEST record timeout (late record)\n");
+            return 1;
+        }
+        d = differing(row, n, &first);
+        bad += d;
+        pt_print("RACETEST frame ");
+        pt_hex(src);
+        pt_print(" late record: differing words ");
+        pt_hex(d);
+        if (d) print_first(row, first);
+        pt_print("\n");
+        put(10);                                /* (clears the samples) */
+        put(1);
+        put(12);
 
         /* timing: drawn only (a PING after the last row), then drawn and sent */
         put(10);
