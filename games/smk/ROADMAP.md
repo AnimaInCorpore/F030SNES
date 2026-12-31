@@ -129,8 +129,13 @@ render profile, see analysis/translator.md "Render profile"):
       9.9, 26.6 to 14.7 and 14.2 to 8.1, as each waits for its picture.
       F030TREX's later findings are weighed there: nothing waits for the DSP
       in one-player races, so only the 68030's part can get faster. Next:
-      a real Falcon (the link at 32 MHz), then faster game code, which is now
-      the larger half of a step (58 of about 100 ms in Grand Prix).
+      a real Falcon (the link at 32 MHz).
+   i. Faster game code (done 2026-12-31, [analysis/translator.md](analysis/translator.md),
+      "The race's game code"): 52 -> 23 ms a step without drawing. With
+      drawing Grand Prix went from 9.8 to 13.0 steps a second, time trial
+      from 14.6 to 21.1, two players from 7.8 to 13.4 (emulated). Next: the
+      picture, now the larger half (42 of 77 ms in Grand Prix: sprites 14,
+      track 11).
 3. SSI: 256x224 at 4 planes is 28,672 bytes a frame: 36.45 ms at the
    ideal 1 MB/s-class rate of the current 25.175 MHz clock, 28.67 ms at
    32 MHz. With the 8 sample words per line (32,256 bytes, 41.0 ms) the

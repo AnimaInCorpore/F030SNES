@@ -31,7 +31,7 @@ space := $(empty) $(empty)
 escape_space = $(subst $(space),\$(space),$(1))
 ROM_ZIP_PREREQUISITE := $(call escape_space,$(ROM_ZIP))
 
-.PHONY: check-race check-race-run test-race check-lc-model check-lc-play bench-lc-play test-ppu-tile test-lcd tile-snaps check-dsp-model check-lcd-model race-snaps bench-race test-ssi test-ppu all preview test falcon run-hatari verify-hatari smk-assets smkx-source smkx run-smkx play-smkx test-dsp1 test-dsp1-hle test-m7 check-snap check-snaps test-palette check-ref clean
+.PHONY: test-dsp1n check-race check-race-run test-race check-lc-model check-lc-play bench-lc-play test-ppu-tile test-lcd tile-snaps check-dsp-model check-lcd-model race-snaps bench-race test-ssi test-ppu all preview test falcon run-hatari verify-hatari smk-assets smkx-source smkx run-smkx play-smkx test-dsp1 test-dsp1-hle test-m7 check-snap check-snaps test-palette check-ref clean
 all: smk-assets
 
 build:
@@ -62,7 +62,7 @@ smk-assets: out/.smk.stamp
 SMKX := build/smkx
 SMKX_FRAMES ?= 0
 SMKX_PY := $(wildcard tools/smkx/*.py) tools/smkx/dispatch_targets.txt tools/smkx/probes.txt \
-  tools/smkx/marks.txt tools/smkx/tables.txt
+  tools/smkx/marks.txt tools/smkx/natives.txt tools/smkx/tables.txt
 
 $(SMKX)/sources.txt: $(SMKX_PY) $(SMK_ROUTINES) $(ROM_ZIP_PREREQUISITE)
 	python3 -m tools.smkx "$(ROM_ZIP)" $(SMKX)
@@ -207,7 +207,7 @@ $(SMKX)/info.i: $(SMKX)/sources.txt ../../tools/port_info.py ../../tools/games.p
 	python3 ../../tools/port_info.py smk $@ --rom $(SMKX)/smk.sfc --wait $(INFO_WAIT) $(if $(SMKX_DSP1_DEF),--dsp1 $(DSP1_BIN))
 
 $(SMKX)/SMKX.TOS: $(SMKX)/sources.txt falcon/smkx_rt.s falcon/smkx_rt.i falcon/smkx_info.s $(SMKX)/info.i falcon/smkx_dsp1.s \
-  falcon/smkx_upd.s falcon/smkx_video.s falcon/smkx_m7dsp.s falcon/smkx_dspboot.s falcon/smkx_lcput.s \
+  falcon/smkx_upd.s falcon/smkx_dsp1n.s falcon/smkx_nat.s falcon/smkx_video.s falcon/smkx_m7dsp.s falcon/smkx_dspboot.s falcon/smkx_lcput.s \
   falcon/smkx_race.s $(SMKX_RACE_BINS) $(SMKX_LC_OBJ) $(SMKX_LC_BINS) $(SMKX_DSP1_OBJ) $(SMKX_C_OBJ) \
   $(SMKX)/flags.stamp $(SMKX)/oklab555.bin $(SMKX)/ppu.bin $(SMKX)/input.s
 	$(VASM) -Felf -m68030 -quiet -nowarn=62 -Ifalcon -I$(SMKX) -I$(SMKX)/tile -DSMKX_FRAMES=$(SMKX_FRAMES) \
@@ -327,6 +327,18 @@ test-dsp1: $(SMKX)/UPDTEST.TOS
 	@test -x $(HATARI) || { echo "Patched F030Arcade Hatari missing: $(HATARI)"; exit 1; }
 	python3 scripts/run_smkx.py --program $(SMKX)/UPDTEST.TOS --tag updtest --grep UPDTEST --fast --timeout 900
 	python3 -m tools.smkx.updtest check $(SMKX) $(SMKX)/updtest-stderr.log
+
+# The DSP-1 commands in 68030 code against the C ones, on the 68030.
+$(SMKX)/DSP1NTST.TOS: falcon/dsp1ntest.s falcon/smkx_dsp1n.s falcon/smkx_upd.s $(SMKX)/upd_code.o $(SMKX)/dsp1_regions.o \
+  $(SMKX)/t_dsp1ntest.o $(SMKX)/t_dsp1_native.o
+	$(VASM) -Felf -m68030 -quiet -nowarn=62 -I$(SMKX) -Ifalcon -o $(SMKX)/dsp1ntest.o falcon/dsp1ntest.s
+	$(VLINK) -b ataritos -tos-flags 1 -o $@ $(SMKX)/dsp1ntest.o $(SMKX)/t_dsp1ntest.o $(SMKX)/t_dsp1_native.o \
+	  $(SMKX)/upd_code.o $(SMKX)/dsp1_regions.o
+
+test-dsp1n: $(SMKX)/DSP1NTST.TOS
+	@test -x $(HATARI) || { echo "Patched F030Arcade Hatari missing: $(HATARI)"; exit 1; }
+	python3 scripts/run_smkx.py --program $< --tag dsp1ntest --grep DSP1NTEST --fast --timeout 300
+	@grep -a "DSP1NTEST wrong" $(SMKX)/dsp1ntest-stderr.log | tail -1 | grep -q 'wrong 00000000'
 
 # The DSP Mode 7 kernel (ASM56000 under DOSBox-X) and its test against the
 # C reference: random VRAM and lines, planes compared word for word.

@@ -88,6 +88,7 @@ and the sprites. Checks, all in the patched Hatari or on the host:
 ```sh
 make test-m7          # DSP kernel vs the C reference, random lines
 make test-dsp1        # translated DSP-1 vs its interpreter
+make test-dsp1n       # DSP-1 commands in 68030 code vs the C ones
 make test-palette     # adaptive palette
 make check-snap       # SNAP.BIN: Falcon planes vs host render
 make check-snaps      # every Fnnnnnnn.BIN from SMKX_SNAP_EVERY=n, plus PNGs
@@ -107,8 +108,8 @@ in [analysis/list-compositor-smk.md](analysis/list-compositor-smk.md).
 
 **Races** have their own renderer (`src/smkx_race.c`, `falcon/smkx_race.s`, `falcon/dsp/racetc.asm`): the
 track in true colour by code that the DSP writes, sky and sprites by code compiled once. Two switches:
-`make smkx SMKX_RACE_EVERY=2` draws only every second step of the game (12.2 steps and 6.1 pictures a second in
-Grand Prix instead of 9.9 and 9.9), `SMKX_RACE=0` goes back to four planes (15.8 and 2.0). How it works, times and
+`make smkx SMKX_RACE_EVERY=2` draws only every second step of the game, `SMKX_RACE=0` goes back to four planes.
+Emulated, a Grand Prix race runs at 13.0 steps and 12.8 pictures a second (the original: 60). How it works, times and
 what is open: [analysis/race-true-colour.md](analysis/race-true-colour.md), "In the game".
 
 An earlier way to draw the race in four planes (`falcon/dsp/race.asm`, not used by the game): so far the
@@ -134,7 +135,11 @@ only joypad 1.
 ## Porting rule
 
 The translator replaces hand-porting of individual routines: every translated
-instruction comes from the ROM, placed and checked against the listing.
+instruction comes from the ROM, placed and checked against the listing. A few
+hot routines whose purpose is known are written for the 68030 instead
+(`tools/smkx/natives.txt`, `falcon/smkx_nat.s`); they may decline a case, which
+the translated code then handles, and have to leave the same memory as the
+original in every compared frame.
 Platform adapters (Videl output, the DSP Mode 7 and c2p path, input, the
 APU and DSP-1 models) are target code and are documented as such. The
 256×224 four-plane, 16-colour output remains the platform requirement.

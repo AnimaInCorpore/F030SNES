@@ -1326,3 +1326,120 @@ about 7.5 M DSP cycles. Mode 7 sampling 33%, sprites about 19% (the line's
 list, slivers, packed-VRAM reads through `xl_read`), compose 11%, c2p 9%,
 Mode 7 line planning 5%, output 5%. For 25 pictures a second it would
 have to fit 1.28 M cycles.
+
+## The race's game code: 52 -> 23 ms a step (2026-12-31, later)
+
+With the races in true colour the game's own code was the larger half of a
+step (58 of about 100 ms in Grand Prix). Hatari's CPU profiler (cycle-exact,
+150 steps of a Grand Prix race, no drawing) said where it went: of 51.9 ms
+only 18.5 were translated 65816 code; 32.8 were the runtime standing in for
+SNES hardware, above all the DSP-1.
+
+F030Arcade Hatari v2.6.1-devel (Dec 31 2026, `6754f703`), `--cpu-exact`,
+emulated, not a physical Falcon. Milliseconds a step, frames 1500-1650 of the
+same scripted race, `SMKX_RENDER=0`:
+
+| step | all | runtime | translated |
+| --- | ---: | ---: | ---: |
+| before | 51.9 | 32.8 | 18.5 |
+| `JMP/JSR ($0000,X)` through a table a bank | 45.2 | 27.4 | 17.3 |
+| DSP-1 commands `$06` and `$04` in 68030 code, inverses remembered | 37.8 | 20.0 | 17.3 |
+| DSP-1 words straight to and from the command's lists | 35.4 | 17.7 | 17.3 |
+| translator: register and carry liveness, byte order, indexed pointers | 30.0 | 16.9 | 12.6 |
+| ten routines of the game written for their purpose; calls, compares | 27.0 | 17.3 | 9.3 |
+| the IRQs' register log, `MVN`, OAM and CGRAM transfers | 23.7 | 14.0 | 9.3 |
+| the projection's scratch cells only when something could read them | 23.5 | 13.8 | 9.3 |
+
+With the picture drawn, the same steps of the same runs before and after:
+
+| | steps/s before | after | pictures/s before | after | game ms a step before | after |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Grand Prix, Mario Circuit 1 | 9.75 | 12.98 | 9.75 | 12.80 | 58.3 | 26.9 |
+| Grand Prix, cup 3, course 1 | 8.04 | 10.41 | 8.05 | 10.17 | 60.0 | 26.5 |
+| Time trial, cup 1, course 5 | 14.61 | 21.10 | 14.35 | 13.40 | 31.1 | 14.2 |
+| Grand Prix, 2P | 7.79 | 13.43 | 7.62 | 7.62 | 66.5 | 28.5 |
+
+In time trial and for two players the game now overtakes the DSP: a step that
+finds the last picture's order still in work goes on without one. Pictures
+there are limited by the DSP (37 to 39 ms an order, 71 for two players) and
+the 68030's own share of a picture (38 and 67 ms).
+
+### Script jumps
+
+Objects are stepped by scripts of routine addresses in ROM: `TYX : INX : INX :
+JMP ($0000,X)`, over 200 a step, each a page lookup and a binary search in
+`rt_dispatch`. `rt_build_scripts` makes a table for banks `$80`, `$81` and `$85`
+at start, from the ROM and the list of translated entries: the routine for every
+X. The jump is `jmp ([rt_script80,d1.l*4])`. X below `$8000`, and words that
+name no routine, still go to `rt_dispatch`. 768 KB. Diagnostic builds take the
+old way so that a trap can list the last dispatches.
+
+### DSP-1
+
+`falcon/smkx_dsp1n.s` has the projection (`$06`, 19 a step) and the triangle
+(`$04`) in 68030 code for ordinary inputs; for others it declines and
+`src/dsp1_native.c` runs, which stays the reference. The firmware's normalizing
+is a multiplication by a power of two from a table; together with the count of
+shifts it is a plain shift, except where the table differs from 2^n. `make
+test-dsp1n` compares 60,000 random commands on the 68030, results and the whole
+data RAM: none differs (42 % of its deliberately odd projections go to C, in a
+race practically none). The inverse of a mantissa depends on nothing else and is
+kept once computed (`dsp1n_inv`, 32 KB).
+
+What the firmware leaves in its data RAM after a projection only another
+command could read, and the next projection writes all of it again. So it is put
+off until another command begins (`dsp1n_settle`).
+
+### Translator
+
+Each part can be left out with `SMKX_EMIT_OFF=name,...` after a `make clean`, to
+look for a fault. Most are after F030Axelay's of the same names.
+
+- `liveness.py` follows AL, AH, X and Y like the flags, and knows what a call
+  returns to: only procedures whose callers are not all known keep everything
+  alive.
+- **`carry`**: where the carry's value is known (after `CLC`, `SEC`, a branch on
+  it, `REP #$21`), `ADC` is `add` and `CLC` nothing. The 68k's C is used directly
+  behind an instruction that sets it like X.
+- **`swap`, `regs`**: a word stays in memory order between a load and its stores,
+  `AND`, `ORA` and `EOR` included; it is swapped back only if somebody reads the
+  register or its N and Z.
+- **`quick`**: `$00xx,X` and `$00xx,Y` with an unknown data bank: one signed compare
+  sorts ROM from the rest.
+- **`bit`, `plb`, `runs`, `direct`**: `BIT` and `PLB` in line, `LSR LSR LSR` as one
+  shift, own entries for the PPU registers the frame's IRQs write.
+- A call saves N and Z only if the callee reads them; the carry is X, which
+  pushing the return address leaves alone.
+
+436,480 instructions became 358,496.
+
+### Routines written for their purpose
+
+`tools/smkx/natives.txt` lists places in the game, `falcon/smkx_nat.s` has 68030
+code for what happens there. The translation jumps to it first; it does the
+whole piece, or declines without having changed anything and the translated code
+runs. So odd cases need not be written twice.
+
+| place | what it does | cycles a call |
+| --- | --- | ---: |
+| `$80C7F2`, `$80C7BA` | an object's position through the projection | 390, 340 + the projection |
+| `$80C836`, `$80C8B1` | its place in the view, or out of it | 760 |
+| `$80CA42`, `$80CA64` | the same for a point on the ground | 450 |
+| `$80C3C4` | which size of picture for its distance | 480 |
+| `$80BCAB`, `$80BD84` | its four sprites, or its one, into the OAM shadow | 930, 530 |
+| `$80FA5A` | the track's surface under a kart | 455 |
+
+They leave what the 65816 code leaves in WRAM, registers, carry and V, so the
+comparison below holds for them as for everything else.
+
+### Checks
+
+WRAM (without the stack page) before every NMI against the reference
+interpreter: all 20 courses, Grand Prix in cups 1 and 3, two players, match race and battle: 25 runs, 71,697 frames, all
+equal, no trap. 51 race pictures from Falcon runs (one and two players) are
+exact, as are the DSP-1 tests on the 68030 and against the firmware.
+
+What is left: the translated code is spread thin (no routine above 1 % of a
+step). The largest single items are the projection (2.8 ms), the 68030's part of
+command `$02` and its helpers in C (1.6) and copies of OAM and CGRAM for the
+renderer (0.9). In Grand Prix the picture (42 ms) is again the larger half.

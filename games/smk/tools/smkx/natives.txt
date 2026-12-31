@@ -1,0 +1,25 @@
+# Native routines: whole pieces of the game whose purpose is known, written
+# as 68030 code for that purpose (falcon/smkx_nat.s). At the address the
+# translation jumps to rt_nat_<name>, which either does everything up to the
+# exit, or declines and the translated code runs.
+#
+#	$BBAAAA name		leaves by a script jump, JMP ($0000,X)
+#	$BBAAAA > $EEEEEE name	leaves at $EEEEEE (or by a script jump)
+#
+# Entry and exit are in the same routine, with 16-bit A, X and Y at both.
+
+# Objects seen through the DSP-1: send the position, read the place on screen
+# and the size. The second of each pair is the lower view's or the shadow's.
+$80C7BA projground
+$80C7F2 projobject
+$80C836 > $80C8B0 viewobject
+$80C8B1 > $80C91B viewobject2
+$80CA42 > $80CA63 viewground
+$80CA64 > $80CA85 viewground2
+# An object's picture for its distance: the first threshold not above it.
+$80C3C4 > $80C3D9 sizestep
+# An object's four sprites, or its single one, into the OAM shadow.
+$80BCAB > $80BD45 sprites4
+$80BD84 > $80BDC7 sprite1
+# The track's surface under a kart.
+$80FA5A > $80FAA0 surface

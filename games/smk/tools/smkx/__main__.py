@@ -26,6 +26,7 @@ LISTING = ROOT / "third_party/Super-Mario-Kart-Disassembly/SMK/Routine_Macros_SM
 EXTRA = ROOT / "tools/smkx/dispatch_targets.txt"
 PROBES = ROOT / "tools/smkx/probes.txt"
 MARKS = ROOT / "tools/smkx/marks.txt"
+NATIVES = ROOT / "tools/smkx/natives.txt"
 U1_MD5 = "7f25ce5a283d902694c52fb1152fa61a"
 
 
@@ -52,6 +53,20 @@ def load_marks(path: Path) -> dict[int, str]:
             line = line.split("#", 1)[0].split()
             if len(line) == 2:
                 out[int(line[0].lstrip("$"), 16)] = line[1]
+    return out
+
+
+def load_natives(path: Path) -> dict[int, tuple[int | None, str]]:
+    """Native routines: "$BBAAAA name" or "$BBAAAA > $EEEEEE name" per line
+    (see natives.txt)."""
+    out: dict[int, tuple[int | None, str]] = {}
+    if path.exists():
+        for line in path.read_text().splitlines():
+            line = line.split("#", 1)[0].split()
+            if len(line) == 2:
+                out[int(line[0].lstrip("$"), 16)] = (None, line[1])
+            elif len(line) == 4 and line[1] == ">":
+                out[int(line[0].lstrip("$"), 16)] = (int(line[2].lstrip("$"), 16), line[3])
     return out
 
 
@@ -95,8 +110,8 @@ def main() -> None:
     lst = listing.parse(LISTING, rom)
     prog = analyze.analyse(lst, EXTRA)
     t1 = time.time()
-    live = liveness.compute(prog)
-    files, em = emit.emit(prog, live, analyze.extra_targets(PROBES), load_marks(MARKS))
+    live = liveness.compute(prog, emit.OFF)
+    files, em = emit.emit(prog, live, analyze.extra_targets(PROBES), load_marks(MARKS), load_natives(NATIVES))
     if os.environ.get("SMKX_FLAGSTATS"):
         from .liveness import C, Z, N, V
         nm = lambda m: "".join(n for b, n in ((C, "C"), (N, "N"), (Z, "Z"), (V, "V")) if m & b)
@@ -121,6 +136,8 @@ def main() -> None:
     report.append(f"instruction addresses reached: {len(addrs)}; listing instructions reached: {len(covered)}")
     report.append(f"nodes: {sum(len(v) for p in procs for v in p.states.values())}")
     report.append(f"exit contexts: {len(em.exit_ids)}")
+    places = collections.Counter(em.native_places)
+    report.append("native routines: " + ", ".join(f"{n} x{places[n]}" for _, n in load_natives(NATIVES).values()))
     report.append(f"analysis {t1 - t0:.1f}s, liveness+emit {t2 - t1:.1f}s")
     report.append("")
     report.append(f"## unsupported nodes ({len(em.unsupported)})")

@@ -31,11 +31,13 @@
 	xdef	rt_rb,rt_rw,rt_wb,rt_ww,rt_iorb,rt_iorw,rt_iowb,rt_ioww
 	xdef	rt_setdbr,rt_bit8,rt_bit16,rt_mvn,rt_mvp,rt_sei,rt_cli,rt_vf
 	xdef	rt_w4203,rt_w4206,rt_w2122,rt_wapu0,rt_wapu1,rt_wapu2,rt_wapu3
-	xdef	rt_pages_r
+	xdef	rt_pages_r,rt_dbr,rt_lotab,rt_hitab,rt_logging,rt_wlog
+	xdef	rt_w210d,rt_w210e,rt_w210f,rt_w2110,rt_w2111,rt_w2112,rt_w2113,rt_w2114,rt_w211f,rt_w2120
 	xdef	rt_wdsp,rt_wdspw,rt_rdsp,rt_rdsp_sr,rt_rdspw,rt_rdsp_srw,rt_io,rt_apu_out
 	xdef	rt_r4211,rt_r4212,rt_w4200,rt_w420b
 	xdef	rt_dispatch,rt_probe,rt_trap,rt_unsupported,rt_badtable,rt_badexit,rt_noreturn,rt_tableoob
 	xdef	smkx_wram,smkx_rom,smkx_romw
+	xdef	rt_script80,rt_script81,rt_script85
 	ifd	SMKX_LC
 SMKX_OWN	equ	1		; another renderer puts its pictures up itself
 	endif
@@ -58,6 +60,13 @@ SMKX_FRAMES	equ	0		; quit after this many frames (0 = never)
 	endif
 
 ROM_SIZE	equ	$80000
+	ifd	SMKX_DSP1_LLE
+	ifne	UPD_NATIVE
+	ifnd	SMKX_DSP1_LOG
+DSP1N_WORDS	equ	1		; native DSP-1 commands take and give whole words
+	endif
+	endif
+	endif
 SAMPLES		equ	20000
 IRQLOG_MAX	equ	256
 IRQ_CHAIN_MAX	equ	8		; V-IRQs per frame
@@ -175,6 +184,7 @@ start:
 	bsr	rt_build_words
 	bsr	rt_build_banks
 	bsr	rt_build_pages
+	bsr	rt_build_scripts
 	jsr	smkx_video_init		; C: palette state
 	bsr	rt_video_on
 	lea	msg_m7off,a0
@@ -249,6 +259,84 @@ rt_build_words:
 	move.b	smkx_rom,(a1)+		; the last word wraps to the start
 	move.b	(a0),(a1)+
 	rts
+
+; Object scripts step by JMP ($0000,X) or JSR ($0000,X), X the address of a
+; script word: 174 times a step in a Grand Prix race. rt_scriptBB[X] is the
+; translated routine that the word at BB:X names, so that the translation
+; jumps with jmp ([rt_scriptBB,d1.l*4]) and nothing else
+; (tools/smkx/emit.py, script_table). Made from the ROM at the start, as
+; ROM words do not change. X below $8000 (WRAM) and words that name no
+; routine lead to rt_dispatch; in a SMKX_DIAG build all do, so that a trap
+; still reports the last dispatches.
+rt_build_scripts:
+	movem.l	d0-d7/a0-a4,-(sp)
+	lea	rt_script80,a2
+	lea	rt_slow80,a4
+	lea	smkx_romw,a1
+	move.l	#$800000,d5
+	bsr.s	.bank
+	lea	rt_script81,a2
+	lea	rt_slow81,a4
+	lea	smkx_romw+$20000,a1
+	move.l	#$810000,d5
+	bsr.s	.bank
+	lea	rt_script85,a2
+	lea	rt_slow85,a4
+	lea	smkx_romw+$a0000,a1
+	move.l	#$850000,d5
+	bsr.s	.bank
+	movem.l	(sp)+,d0-d7/a0-a4
+	rts
+; One bank: a2 = its table, a4 = the way through rt_dispatch, a1 = the bank
+; in the word view, d5 = the bank << 16. The table's lower half first holds
+; the bank's routines by address.
+.bank:	bsr.s	.clear
+	lea	smkx_dispatch,a0
+	move.l	#smkx_dispatch_count,d7
+.entry:	move.l	(a0)+,d0		; context << 24 | address
+	move.l	(a0)+,d1
+	ifeq	SMKX_DIAG
+	sub.l	d5,d0
+	subi.l	#$8000,d0
+	cmpi.l	#$8000,d0		; context 0 and this bank's ROM
+	bcc.s	.next
+	move.l	d1,(a2,d0.l*4)
+	endif
+.next:	subq.l	#1,d7
+	bne.s	.entry
+	lea	($10000,a1),a0		; the words at $8000-$FFFF
+	lea	($20000,a2),a3
+	moveq	#0,d0
+	move.w	#$7fff,d7
+.word:	move.l	a4,d1
+	move.w	(a0)+,d0
+	bpl.s	.put
+	andi.w	#$7fff,d0
+	move.l	(a2,d0.l*4),d1
+.put:	move.l	d1,(a3)+
+	dbra	d7,.word
+.clear:	movea.l	a2,a0
+	move.w	#$7fff,d7
+.c:	move.l	a4,(a0)+
+	dbra	d7,.c
+	rts
+
+SLOWSTEP	macro
+	move.w	ccr,-(sp)
+	lea	(\1,d1.l),a0
+	bsr	rt_rw
+	andi.l	#$ffff,d6
+	ori.l	#\1,d6
+	movea.l	d6,a0
+	moveq	#0,d6			; context 0: 16-bit, binary
+	bsr	rt_dispatch
+	move.w	(sp)+,ccr
+	jmp	(a0)
+	endm
+
+rt_slow80:	SLOWSTEP $800000
+rt_slow81:	SLOWSTEP $810000
+rt_slow85:	SLOWSTEP $850000
 
 ; Bank tables. lotab[b] is the host address of b:$0000 and hitab[b] of
 ; b:$8000; banksys[b] marks the system banks whose low half is split into
@@ -595,8 +683,10 @@ rt_frame:
 	st	rt_timeup
 	addq.l	#1,rt_irqs
 	st	rt_logging
+	ifne	SMKX_DIAG		; (their time: eight clock reads a race frame)
 	bsr	rt_now
 	move.l	d0,rt_t0
+	endif
 	bsr	rt_entry_regs
 	move.b	rt_iflag,-(sp)		; RTI restores the interrupted code's I flag
 	st	rt_iflag		; taking the interrupt sets it (from F030SMW2)
@@ -605,14 +695,19 @@ rt_frame:
 	jsr	smkx_irq
 	move.b	(sp)+,rt_vf
 	move.b	(sp)+,rt_iflag
+	ifne	SMKX_DIAG
 	bsr	rt_now
 	sub.l	rt_t0,d0
 	add.l	d0,rt_t_irq
+	endif
 	sf	rt_logging
 	bsr	rt_oam_segment
 	subq.w	#1,rt_irqleft
 	bpl	.irq
-.noirq:
+.noirq:	move.l	rt_irqlogp,d7		; the log's length, for the renderer
+	subi.l	#rt_irqlog,d7
+	divu.w	#6,d7
+	move.w	d7,rt_nirqlog
 	ifne	SMKX_SUMS
 	tst.b	rt_nmitimen		; test switch: WRAM sum before each NMI,
 	bpl.s	.nosum			; as tools/ref65816.c prints it
@@ -689,9 +784,8 @@ rt_frame_start:
 	; DMA/HDMA channels $4300-$437F (the rest of rt_io_start is not used)
 	lea	rt_io+$100,a0
 	lea	rt_io_start+$100,a1
-	moveq	#$100/4-1,d0
-.cp:	move.l	(a0)+,(a1)+
-	dbra	d0,.cp
+	moveq	#$100/32-1,d0
+	bsr	rt_copy32
 	lea	rt_io+$2200,a0
 	lea	rt_io_start+$2200,a1
 	moveq	#$20/4-1,d0
@@ -708,11 +802,11 @@ rt_frame_start:
 .cp2:	move.l	(a0)+,(a1)+
 	dbra	d0,.cp2
 	clr.w	rt_nirqlog
+	move.l	#rt_irqlog,rt_irqlogp
 	lea	rt_cgram,a0		; the renderer starts from these
 	lea	rt_cgram_start,a1
-	move.w	#512/4-1,d0
-.cp3:	move.l	(a0)+,(a1)+
-	dbra	d0,.cp3
+	moveq	#512/32-1,d0
+	bsr	rt_copy32
 	clr.l	rt_noamseg
 	clr.w	rt_irqline
 	movem.l	(sp)+,d0/a0-a1
@@ -777,22 +871,29 @@ rt_watch:
 	rts
 	endif
 
-; rt_cglog: an IRQ's CGRAM data byte d6 into the IRQ log, as rt_io_write
-; logs it. Preserves all registers.
-rt_cglog:
-	movem.l	d4/a0,-(sp)
-	move.w	rt_nirqlog,d4
-	cmpi.w	#IRQLOG_MAX,d4
+; rt_wlog: an IRQ's write of a PPU register that is only its shadow in rt_io:
+; the store and the entry in the IRQ log, as rt_io_write makes them.
+; a0.w = register, d6.b = value. Leaves the carry (X) alone, loses a1, N, Z.
+rt_wlog:
+	move.b	d6,(rt_io-$2000,a0)
+	movea.l	rt_irqlogp,a1
+	cmpa.l	#rt_irqlog+IRQLOG_MAX*6,a1
 	bcc.s	.x
-	mulu.w	#6,d4
-	lea	rt_irqlog,a0
-	adda.w	d4,a0
-	move.w	rt_irqline,(a0)+
-	move.w	#$2122,(a0)+
-	move.b	d6,(a0)+
-	clr.b	(a0)
-	addq.w	#1,rt_nirqlog
-.x:	movem.l	(sp)+,d4/a0
+	move.w	rt_irqline,(a1)+
+	move.w	a0,(a1)+
+	move.b	d6,(a1)+
+	clr.b	(a1)+
+	move.l	a1,rt_irqlogp
+.x:	rts
+
+; d0.w + 1 blocks of 32 bytes from a0 to a1, both of which move on; loses d0.
+rt_copy32:
+	movem.l	d1-d7/a2,-(sp)
+.l:	movem.l	(a0)+,d1-d7/a2
+	movem.l	d1-d7/a2,(a1)
+	lea	32(a1),a1
+	dbra	d0,.l
+	movem.l	(sp)+,d1-d7/a2
 	rts
 
 	ifne	SMKX_SUMS
@@ -845,9 +946,8 @@ rt_oam_segment:
 	move.w	rt_irqline,(a1)+
 	clr.w	(a1)+
 	lea	rt_oam,a0
-	move.w	#544/4-1,d0
-.cp:	move.l	(a0)+,(a1)+
-	dbra	d0,.cp
+	moveq	#544/32-1,d0
+	bsr	rt_copy32
 	addq.l	#1,rt_noamseg
 .x:	movem.l	(sp)+,d0/a0-a1
 	rts
@@ -994,9 +1094,11 @@ rt_now:
 	move.b	$fffffa23.w,d0
 	cmp.l	$4ba.w,d1
 	bne.s	.again
-	mulu.l	#192,d1
-	neg.l	d0
-	add.l	#192,d0
+	neg.l	d0			; 192 * ticks + 192 - counter
+	addq.l	#1,d1
+	lsl.l	#6,d1
+	add.l	d1,d0
+	add.l	d1,d1
 	add.l	d1,d0
 	cmp.l	rt_now_last,d0
 	bcc.s	.up
@@ -1774,6 +1876,59 @@ rt_w4200:				; NMITIMEN
 	move.b	d6,rt_nmitimen
 	rts
 
+; The scroll registers and the Mode 7 centre, as rt_io_write's .bgh, .bgv
+; and .m7reg do it. These lose N, Z, d7, a0 and a1.
+BGSCROLL macro				; \1 = register, \2 = place in rt_bgofs
+	tst.b	rt_logging
+	beq.s	.st\@
+	movea.w	#\1,a0
+	bsr	rt_wlog
+.st\@:	move.b	d6,rt_io+\1-$2000
+	ifeq	\2&1			; horizontal: the latch's upper five bits
+	move.l	d4,-(sp)		; over the old high byte's lower three
+	move.b	rt_bgofs+2*\2,d7
+	andi.b	#7,d7
+	move.b	rt_bgold,d4
+	andi.b	#$f8,d4
+	or.b	d4,d7
+	move.l	(sp)+,d4
+	move.b	d7,rt_bgofs+2*\2+1
+	else
+	move.b	rt_bgold,rt_bgofs+2*\2+1
+	endif
+	move.b	d6,rt_bgofs+2*\2
+	move.b	d6,rt_bgold
+	ifeq	\2/2			; $210D/$210E are Mode 7's too
+	move.b	rt_m7old,rt_m7ofs+2*\2+1
+	move.b	d6,rt_m7ofs+2*\2
+	move.b	d6,rt_m7old
+	endif
+	rts
+	endm
+
+M7CENTRE macro				; \1 = register, \2 = place in rt_m7
+	tst.b	rt_logging
+	beq.s	.st\@
+	movea.w	#\1,a0
+	bsr	rt_wlog
+.st\@:	move.b	d6,rt_io+\1-$2000
+	move.b	rt_m7old,rt_m7+2*\2+1
+	move.b	d6,rt_m7+2*\2
+	move.b	d6,rt_m7old
+	rts
+	endm
+
+rt_w210d:	BGSCROLL $210d,0
+rt_w210e:	BGSCROLL $210e,1
+rt_w210f:	BGSCROLL $210f,2
+rt_w2110:	BGSCROLL $2110,3
+rt_w2111:	BGSCROLL $2111,4
+rt_w2112:	BGSCROLL $2112,5
+rt_w2113:	BGSCROLL $2113,6
+rt_w2114:	BGSCROLL $2114,7
+rt_w211f:	M7CENTRE $211f,4
+rt_w2120:	M7CENTRE $2120,5
+
 rt_w420b:				; MDMAEN: the channels' transfers now
 	move.w	ccr,-(sp)
 	move.b	d6,rt_io+$220B
@@ -1781,7 +1936,23 @@ rt_w420b:				; MDMAEN: the channels' transfers now
 	move.w	(sp)+,ccr
 	rts
 
-rt_wdsp:				; DSP-1 data register
+; The DSP-1's registers. While a native command runs (dsp1n_mode) the
+; words go straight to and from its lists (dsp1n_st); these paths keep the
+; CCR's X but lose N, Z, d6, d7, a0 and a1, which are scratch in translated
+; code. The rest is byte by byte.
+rt_wdsp:				; data register: a byte (a command)
+	ifd	DSP1N_WORDS
+	cmpi.b	#3,dsp1n_mode
+	bne.s	.bytes
+	move.l	d4,d7
+	bsr	dsp1n_start
+	movea.l	d4,a1
+	move.l	d7,d4
+	cmpa.w	#0,a1
+	beq.s	.bytes
+	rts
+.bytes:
+	endif
 	move.w	ccr,-(sp)
 	movem.l	d4-d7/a0,-(sp)
 	addq.l	#1,rt_dspwrites
@@ -1791,24 +1962,27 @@ rt_wdsp:				; DSP-1 data register
 	move.w	(sp)+,ccr
 	rts
 
-; 16-bit write of the data register (low byte first). A native DSP-1
-; command (UPD_NATIVE) takes the word at once; else two byte writes.
+; 16-bit write of the data register (low byte first).
 rt_wdspw:
+	ifd	DSP1N_WORDS
+	lea	dsp1n_st,a0
+	cmpi.w	#$0100,dsp1n_mode-dsp1n_st(a0)	; and no byte pending
+	bne.s	.slow
+	movea.l	(a0),a1
+	move.w	d6,(a1)+
+	move.l	a1,(a0)
+	cmpa.l	4(a0),a1
+	beq.s	.run
+	rts
+.run:	movem.l	d4-d5,-(sp)
+	bsr	dsp1n_run
+	movem.l	(sp)+,d4-d5
+	rts
+.slow:
+	endif
 	move.w	ccr,-(sp)
 	movem.l	d4-d7/a0,-(sp)
 	addq.l	#2,rt_dspwrites
-	ifd	SMKX_DSP1_LLE
-	ifne	UPD_NATIVE
-	ifnd	SMKX_DSP1_LOG
-	cmpi.b	#1,dsp1n_mode
-	bne.s	.bytes
-	tst.b	dsp1n_hi
-	bne.s	.bytes
-	bsr	dsp1n_word
-	bra.s	.x
-	endif
-	endif
-	endif
 .bytes:	move.w	d6,-(sp)
 	move.w	#$6000,d7
 	bsr	dsp1_write		; the low byte
@@ -1817,7 +1991,7 @@ rt_wdspw:
 	move.w	#$6001,d7
 	bsr	dsp1_write		; the high byte
 	addq.l	#2,sp
-.x:	movem.l	(sp)+,d4-d7/a0
+	movem.l	(sp)+,d4-d7/a0
 	move.w	(sp)+,ccr
 	rts
 
@@ -1840,47 +2014,41 @@ rt_rdsp_sr:				; DSP-1 status register (its high byte)
 	rts
 
 rt_rdspw:				; 16-bit read of the data register: low byte first
+	ifd	DSP1N_WORDS
+	lea	dsp1n_st,a0
+	cmpi.w	#$0200,dsp1n_mode-dsp1n_st(a0)
+	bne.s	.slow
+	movea.l	(a0),a1
+	move.w	(a1)+,d6
+	move.l	a1,(a0)
+	cmpa.l	4(a0),a1
+	bne.s	.last
+	move.w	#$0300,dsp1n_mode-dsp1n_st(a0)
+.last:	rts
+.slow:
+	endif
 	move.w	ccr,-(sp)
 	movem.l	d4-d5/d7/a0,-(sp)
-	ifd	SMKX_DSP1_LLE
-	ifne	UPD_NATIVE
-	ifnd	SMKX_DSP1_LOG
-	cmpi.b	#2,dsp1n_mode		; a native command's result: the word
-	bne.s	.bytes
-	tst.b	dsp1n_hi
-	bne.s	.bytes
-	bsr	dsp1n_rdword
-	bra.s	.x
-	endif
-	endif
-	endif
-.bytes:	move.w	#$6000,d7
+	move.w	#$6000,d7
 	bsr	dsp1_read
 	move.b	d6,-(sp)
 	move.w	#$6001,d7
 	bsr	dsp1_read
 	lsl.w	#8,d6
 	move.b	(sp)+,d6
-.x:	movem.l	(sp)+,d4-d5/d7/a0
+	movem.l	(sp)+,d4-d5/d7/a0
 	move.w	(sp)+,ccr
 	rts
 
-rt_rdsp_srw:				; 16-bit read of the status register
-	move.w	ccr,-(sp)
-	ifd	SMKX_DSP1_LLE
-	ifne	UPD_NATIVE
-	ifnd	SMKX_DSP1_LOG
-	tst.b	dsp1n_mode		; a native command: SR as the host sees it
-	beq.s	.fw			; (both bytes read SR's high byte)
-	move.b	dsp1n_sr,d6
-	lsl.w	#8,d6
-	move.b	dsp1n_sr,d6
-	move.w	(sp)+,ccr
+rt_rdsp_srw:				; 16-bit read of the status register:
+	ifd	DSP1N_WORDS		; both bytes read SR's high byte
+	cmpi.w	#$0200,dsp1n_mode	; the first result is ready
+	bne.s	.slow
+	move.w	#$8080,d6
 	rts
-.fw:
+.slow:
 	endif
-	endif
-	endif
+	move.w	ccr,-(sp)
 	movem.l	d4-d5/d7/a0,-(sp)
 	move.w	#$7000,d7
 	bsr	dsp1_read
@@ -1946,6 +2114,57 @@ rt_mvn:
 	movem.l	d4-d5/a1,-(sp)
 	move.l	d6,d4
 	move.l	d7,d5
+	; both ends in one piece of host memory: from ROM or WRAM into WRAM,
+	; without a wrap of X or Y
+	moveq	#0,d6
+	move.w	d0,d6
+	moveq	#0,d7
+	move.w	d1,d7
+	add.l	d6,d7			; the source's last byte
+	add.l	d2,d6			; and the other end's
+	cmpi.l	#$ffff,d7
+	bhi	.loop
+	cmpi.l	#$ffff,d6
+	bhi	.loop
+	cmpi.l	#$7e0000,d5
+	beq.s	.toram
+	cmpi.l	#$7f0000,d5
+	beq.s	.toram
+	cmpi.w	#$2000,d6
+	bcc	.loop
+.toram:	cmpi.l	#$7e0000,d4
+	beq.s	.from
+	cmpi.l	#$7f0000,d4
+	beq.s	.from
+	tst.w	d1			; the bank's upper half, or low RAM
+	bmi.s	.from
+	cmpi.w	#$2000,d7
+	bcc	.loop
+.from:	move.l	d5,d7
+	move.w	d2,d7
+	lsr.l	#8,d7
+	move.l	(rt_pages_w,d7.l*4),d6
+	beq	.loop
+	movea.l	d6,a1
+	moveq	#0,d7
+	move.b	d2,d7
+	adda.l	d7,a1
+	move.l	d4,d7
+	move.w	d1,d7
+	lsr.l	#8,d7
+	move.l	(rt_pages_r,d7.l*4),d6
+	beq	.loop
+	movea.l	d6,a0
+	moveq	#0,d7
+	move.b	d1,d7
+	adda.l	d7,a0
+	add.w	d0,d1
+	addq.w	#1,d1
+	add.w	d0,d2
+	addq.w	#1,d2
+.fast:	move.b	(a0)+,(a1)+		; byte by byte: the ends may overlap
+	dbra	d0,.fast		; (leaves $FFFF)
+	bra.s	.done
 .loop:	move.l	d4,d7
 	move.w	d1,d7
 	movea.l	d7,a0
@@ -1959,7 +2178,7 @@ rt_mvn:
 	subq.w	#1,d0
 	cmpi.w	#$ffff,d0
 	bne.s	.loop
-	move.l	d5,d7
+.done:	move.l	d5,d7
 	swap	d7
 	bsr	rt_setdbr
 	movem.l	(sp)+,d4-d5/a1
@@ -2433,17 +2652,14 @@ rt_io_write:
 	beq.s	.nolog
 	cmpi.w	#$2119,d7
 	beq.s	.nolog
-	move.w	rt_nirqlog,d4
-	cmpi.w	#IRQLOG_MAX,d4
+	movea.l	rt_irqlogp,a0
+	cmpa.l	#rt_irqlog+IRQLOG_MAX*6,a0
 	bcc.s	.nolog
-	mulu.w	#6,d4
-	lea	rt_irqlog,a0
-	adda.w	d4,a0
 	move.w	rt_irqline,(a0)+
 	move.w	d7,(a0)+
 	move.b	d6,(a0)+
-	clr.b	(a0)
-	addq.w	#1,rt_nirqlog
+	clr.b	(a0)+
+	move.l	a0,rt_irqlogp
 .nolog:	move.w	d7,d4
 	subi.w	#$2100,d4
 	cmpi.w	#$100,d4
@@ -3056,7 +3272,7 @@ rt_dma:
 .bytes:	; OAM and CGRAM uploads (mode 0 to $2104 / $2122) copy directly, with
 	; the ports' own address, latch and wrap rules (rt_io_write .oamdata,
 	; .cgdata). During an IRQ the CGRAM bytes are logged as the byte path
-	; logs them (rt_cglog).
+	; logs them (rt_io_write).
 	move.l	a1,d4			; the byte paths below: incrementing source only
 	beq	.slow
 	bsr	.onereg			; modes 0, 2, 6 write one register: for OAM
@@ -3090,10 +3306,21 @@ rt_dma:
 	bra.s	.cbp
 .cbq:	addq.l	#1,d7			; -1: done, 0: one low byte left
 	bmi.s	.cbd
-.cb:	move.b	(a3)+,d6
+.cb:	movem.l	d3/d5,-(sp)
+	move.l	#rt_irqlog+IRQLOG_MAX*6,d5
+	movea.l	d5,a0			; (a full log takes nothing)
 	tst.b	rt_logging
-	beq.s	.cbl
-	bsr	rt_cglog
+	beq.s	.cbn1
+	movea.l	rt_irqlogp,a0
+.cbn1:	move.w	rt_irqline,d3		; an entry's line and register
+	swap	d3
+	move.w	#$2122,d3
+.cbb:	move.b	(a3)+,d6
+	cmpa.l	d5,a0
+	bcc.s	.cbl
+	move.l	d3,(a0)+
+	move.b	d6,(a0)+
+	clr.b	(a0)+
 .cbl:	not.b	d0
 	beq.s	.cbh
 	move.b	d6,d1
@@ -3105,7 +3332,11 @@ rt_dma:
 	move.b	d6,1(a4,d2.w)
 	addq.w	#2,d4
 .cbn:	subq.l	#1,d7
-	bpl.s	.cb
+	bpl.s	.cbb
+	movem.l	(sp)+,d3/d5
+	tst.b	rt_logging
+	beq.s	.cbd
+	move.l	a0,rt_irqlogp
 .cbd:	move.w	d4,rt_cgadd
 	move.b	d0,rt_cgflip
 	move.b	d1,rt_cglatch
@@ -3135,12 +3366,32 @@ rt_dma:
 	lea	(a4,d4.w),a0
 	add.w	d1,d4
 	move.b	-2(a3,d1.l),d0		; the latch holds the last pair's first byte
-	lsr.l	#1,d1
-	subq.l	#1,d1
+	movem.l	d1-d7/a1-a2,-(sp)
+	lsr.w	#5,d1			; 32 bytes at a time
+	beq.s	.obk1
+	subq.w	#1,d1
+.obk:	movem.l	(a3)+,d2-d7/a1-a2
+	movem.l	d2-d7/a1-a2,(a0)
+	lea	32(a0),a0
+	dbra	d1,.obk
+.obk1:	movem.l	(sp)+,d1-d7/a1-a2
+	andi.w	#31,d1
+	beq.s	.obw1
+	lsr.w	#1,d1
+	subq.w	#1,d1
 .obw:	move.b	(a3)+,(a0)+
 	move.b	(a3)+,(a0)+
 	dbra	d1,.obw
-	andi.w	#$3ff,d4
+.obw1:	andi.w	#$3ff,d4
+	cmpi.w	#$200,d4		; and the whole high table
+	bne.s	.obrest
+	cmpi.l	#32,d7
+	bne.s	.obrest
+	rept	8
+	move.l	(a3)+,(a0)+
+	endr
+	move.w	#$220,d4
+	bra.s	.obend
 .obrest:
 	subq.l	#1,d7
 	bmi.s	.obend
@@ -3547,6 +3798,8 @@ rt_print_hex8:
 	else
 	include	'smkx_dsp1.s'		; geometric model, when no firmware is present
 	endif
+	section	text,code
+	include	'smkx_nat.s'		; pieces of the game as native routines
 
 	section	text,code
 	include	'smkx_video.s'
@@ -3805,7 +4058,8 @@ snap_is8:	ds.b	1		; the snapshot is the compositor's eight-plane picture
 snap_zero:	ds.b	6144		; (never written: padding of the version 4 layout)
 	endif
 rt_nlog32:	ds.w	1		; big-endian u32 count for SNAP.BIN (high word 0)
-rt_nirqlog:	ds.w	1
+rt_nirqlog:	ds.w	1		; its entries, once the frame's IRQs are done
+rt_irqlogp:	ds.l	1		; the next entry's place
 rt_irqline:	ds.w	1
 rt_logging:	ds.b	1
 	even
@@ -3845,6 +4099,9 @@ rt_dhist_i:	ds.l	1
 rt_pages_r:	ds.l	65536
 rt_pages_w:	ds.l	65536
 rt_dcache:	ds.l	2*DCACHE_SIZE
+rt_script80:	ds.l	65536
+rt_script81:	ds.l	65536
+rt_script85:	ds.l	65536
 rt_trash:	ds.b	256
 rt_oam_dirty:	ds.b	1
 	even

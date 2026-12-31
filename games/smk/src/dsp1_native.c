@@ -194,6 +194,11 @@ static inline uint16_t twice_clip(Regs *r, uint16_t a)
     return s;
 }
 
+/* The inverses of the mantissas $4000-$7FFF as they have been asked for, 0
+ * where none has: inverse() depends on nothing else. The 68030 code reads it
+ * too (falcon/smkx_dsp1n.s). */
+uint16_t dsp1n_inv[0x4000];
+
 /* $0D3: A = the inverse of the mantissa A, B = 1 - B (A = 0: $7FFF, $2F). */
 static void inverse(Regs *r, const uint16_t *rom)
 {
@@ -212,6 +217,14 @@ static void inverse(Regs *r, const uint16_t *rom)
         if (a == 0x8000)
             a = a_sub(r, a, 1);
     }
+#ifndef DSP1N_TEST                      /* (the test compares S1 as well) */
+    uint16_t *known = a & 0x4000 ? &dsp1n_inv[a & 0x3FFF] : 0;
+    if (known && *known) {
+        r->a = neg ? (uint16_t)(0 - *known) : *known;
+        r->b = (uint16_t)(1 - r->b);
+        return;
+    }
+#endif
     uint16_t k = a, l = rom[0x64];                          /* $0DB */
     uint16_t acc = a_add(r, rom[0x63], mul_m(k, l));        /* $0DC-$0DD */
     uint16_t tr = rom[0x62];
@@ -228,6 +241,10 @@ static void inverse(Regs *r, const uint16_t *rom)
     acc = a_sub(r, acc, tr);
     r->ov1 = 0;                                             /* $0EA/$0EB */
     acc = twice_clip(r, mul_m(acc, l));
+#ifndef DSP1N_TEST
+    if (known)
+        *known = acc;
+#endif
     if (neg) {                                              /* $0F0-$0F1 */
         r->ov1 = 0;
         acc = a_add(r, (uint16_t)~acc, 1);

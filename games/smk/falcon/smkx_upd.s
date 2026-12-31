@@ -23,8 +23,9 @@ UPD_DRC		equ	10
 ; distance) run natively (src/dsp1_native.c): at the command poll the
 ; command byte starts a native command, its parameter words are collected
 ; with the chip's handshake, dsp1n_exec runs once and the results are served
-; the same way. Then the firmware is left at its command poll as $000-$004
-; leave it (B $C0, SR $8400, DR $0080): its other registers are dead there.
+; the same way. Then the firmware is at its command poll again (mode 3); its
+; state is written only when it runs next (dsp1n_leave), as $000-$004 leave
+; it (B $C0, SR $8400, DR $0080): its other registers are dead there.
 ; tools/smkx/dsp1_native.py proves the C and this protocol on SMK's traffic.
 	ifnd	UPD_NATIVE
 UPD_NATIVE	equ	0
@@ -123,19 +124,8 @@ dsp1_write:
 	beq.s	.fw
 	cmpi.b	#$40,d6
 	bcc.s	.fw
-	moveq	#0,d4
-	move.b	d6,d4
-	move.b	dsp1n_tab(pc,d4.w),d4
-	bmi.s	.fw			; not native: the firmware runs it
-	ext.w	d4
-	move.w	d4,dsp1n_need
-	moveq	#0,d4
-	move.b	d6,d4
-	move.w	d4,dsp1n_cmd
-	clr.w	dsp1n_n
-	sf	dsp1n_hi
-	move.w	#$8000,dsp1n_sr		; RQM: it waits for parameters (SR = 0)
-	move.b	#1,dsp1n_mode
+	bsr	dsp1n_start
+	beq.s	.fw			; not native: the firmware runs it
 	rts
 .fw:
 	endif
@@ -229,7 +219,7 @@ upd_hle_\1_glue:
 	ifne	UPD_NATIVE
 ; (Not between upd_run_timed and upd_run: a release build falls through
 ; from one into the other.)
-	xref	dsp1n_exec
+	xref	dsp1n_exec,dsp1n_inv
 ; Parameter words of the native commands $00-$3F (-1: the firmware);
 ; src/dsp1_native.c dsp1n_params has the same list.
 dsp1n_tab:
@@ -239,67 +229,91 @@ dsp1n_tab:
 	dc.b	-1,-1,-1,-1,-1,-1,-1,-1, -1,-1,-1,-1,-1,-1,-1,-1
 	even
 
-; A byte to DR while a native command collects its parameters (d6.b).
+; d6.b = a command byte: a native command begins (d4 <> 0), or d4 = 0 and
+; nothing is changed. Leaves X, loses d4 and a0; the CCR is d4's.
+; (A last projection's data RAM is finished first.)
+dsp1n_start:
+	tst.b	dsp1n_late
+	beq.s	.s
+	bsr	dsp1n_settle
+.s:	moveq	#0,d4
+	move.b	d6,d4
+	cmpi.w	#$40,d4
+	bcc.s	.no
+	move.b	(dsp1n_tab,pc,d4.w),d4
+	bmi.s	.no
+	move.b	d6,dsp1n_cmd+1
+	lea	dsp1n_in,a0
+	move.l	a0,dsp1n_st		; the next parameter's place
+	lea	(a0,d4.w*2),a0
+	move.l	a0,dsp1n_st+4		; and the last one's end
+	move.w	#$0100,dsp1n_mode
+	moveq	#1,d4
+	rts
+.no:	moveq	#0,d4
+	rts
+
+; A byte to DR while no firmware runs (d6.b).
 ; May clobber d4-d7/a0, like the firmware path (rt_wdsp keeps them).
 dsp1n_write:
+	cmpi.b	#3,dsp1n_mode
+	beq.s	.idle
 	cmpi.b	#1,dsp1n_mode
-	bne	.x			; (results pending: not SMK's)
+	bne.s	.x			; (results pending: not SMK's)
 	tst.b	dsp1n_hi
 	bne.s	.hi
 	st	dsp1n_hi		; 16-bit: low byte first
 	move.b	d6,dsp1n_lo
-	bset	#UPD_DRS-8,dsp1n_sr
-	rts
+.x:	rts
 .hi:	sf	dsp1n_hi
-	bclr	#UPD_DRS-8,dsp1n_sr
-	move.w	dsp1n_n,d4
-	add.w	d4,d4
-	lea	dsp1n_in,a0
-	move.b	d6,(a0,d4.w)
-	move.b	dsp1n_lo,1(a0,d4.w)
-	addq.w	#1,dsp1n_n
-	move.w	dsp1n_n,d4
-	cmp.w	dsp1n_need,d4
+	movea.l	dsp1n_st,a0
+	move.b	d6,(a0)+
+	move.b	dsp1n_lo,(a0)+
+	move.l	a0,dsp1n_st
+	cmpa.l	dsp1n_st+4,a0
 	bne.s	.x
 	bra.s	dsp1n_run
-.x:	rts
+.idle:	bsr	dsp1n_start
+	bne.s	.x
+	bsr	dsp1n_leave		; the firmware's command
+	bra	dsp1_write
 
-; d6.w = a whole parameter word, while a native command collects them and
-; no byte of a word is pending (rt_wdspw). May clobber d4/a0.
-	xdef	dsp1n_word
-dsp1n_word:
-	move.w	dsp1n_n,d4
-	add.w	d4,d4
-	lea	dsp1n_in,a0
-	move.w	d6,(a0,d4.w)
-	addq.w	#1,dsp1n_n
-	move.w	dsp1n_n,d4
-	cmp.w	dsp1n_need,d4
-	beq.s	dsp1n_run
+; The firmware at its command poll, as $000-$004 leave it.
+dsp1n_leave:
+	clr.w	dsp1n_mode
+	move.w	#$004,upd_state+upd_pc
+	move.w	#$8400,upd_state+upd_sr
+	move.w	#$0080,upd_state+upd_dr
+	move.w	#$00C0,upd_state+upd_b_saved
+	st	upd_parked
+	move.b	#$80,upd_parkrqm
 	rts
 
-; d6.w = the next result word, low byte first as rt_rdspw reads it, while
-; results are served and no byte of a word is pending. May clobber d4/a0.
-	xdef	dsp1n_rdword
-dsp1n_rdword:
-	move.w	dsp1n_n,d4
-	add.w	d4,d4
-	lea	dsp1n_out,a0
-	move.w	(a0,d4.w),d6
-	addq.w	#1,dsp1n_n
-	move.w	dsp1n_n,d4
-	cmp.w	dsp1n_nout,d4
-	beq	dsp1n_done
-	rts
-
+; All parameters are in: run it. Keeps d0-d3, a1-a6 and the CCR.
 dsp1n_run:
-	; all parameters in: run it. C may use a5/a6 as scratch, and the VBL
+	; C may use a5/a6 as scratch, and the VBL
 	; runs the translated NMI and IRQs on the interrupted registers: no VBL
 	; while C runs (as in UPD_GLUE).
-	movem.l	d0-d1/a1,-(sp)
+	movem.l	d0-d3/a1-a2,-(sp)
 	move.w	sr,-(sp)
 	move.w	#$2400,sr
-	pea	upd_rom
+	move.w	dsp1n_cmd,d0
+	subq.w	#6,d0			; the frequent ones in 68030 code, for
+	beq.s	.project		; the inputs it takes
+	addq.w	#2,d0
+	bne.s	.c
+	bsr	dsp1n_triangle
+	tst.w	d0
+	bne.s	.c
+	moveq	#2,d0
+	bra.s	.results
+.project:
+	bsr	dsp1n_project
+	tst.w	d0
+	bne.s	.c
+	moveq	#3,d0
+	bra.s	.results
+.c:	pea	upd_rom
 	pea	upd_ram
 	pea	dsp1n_out
 	pea	dsp1n_in
@@ -308,53 +322,57 @@ dsp1n_run:
 	move.l	d0,-(sp)
 	jsr	dsp1n_exec
 	lea	20(sp),sp
-	move.w	d0,dsp1n_nout
-	move.w	(sp)+,sr
-	movem.l	(sp)+,d0-d1/a1
+.results:
+	move.l	dsp1n_st+4,d1		; bytes written: the command, its words
+	subi.l	#dsp1n_in-1,d1
+	add.l	d1,rt_dspwrites
+	lea	dsp1n_out,a1
+	move.l	a1,dsp1n_st
+	lea	(a1,d0.w*2),a1
+	move.l	a1,dsp1n_st+4
+	move.w	#$0200,dsp1n_mode	; the first result is ready
 	addq.l	#1,dsp1n_runs
-	clr.w	dsp1n_n
-	move.w	#$8000,dsp1n_sr		; RQM: the first result is ready
-	move.b	#2,dsp1n_mode
+	move.w	(sp)+,sr
+	movem.l	(sp)+,d0-d3/a1-a2
 	rts
 
-; A read while a native command runs (d7.w = address): SR's high byte, or
-; the results' bytes, low first. After the last one the firmware is left
-; at its command poll.
+; A read while no firmware runs (d7.w = address): SR's high byte (RQM, with
+; DRS between a word's bytes; DRC at the command poll), or the results'
+; bytes, low first. After the last one the command poll is reached.
 dsp1n_read:
 	cmpi.w	#$7000,d7
 	bcs.s	.dr
-	move.b	dsp1n_sr,d6
+	move.b	#$84,d6
+	cmpi.b	#3,dsp1n_mode
+	beq.s	.x
+	move.b	#$80,d6
+	tst.b	dsp1n_hi
+	beq.s	.x
+	move.b	#$90,d6
 	rts
 .dr:	cmpi.b	#2,dsp1n_mode
 	beq.s	.res
 	moveq	#0,d6			; (DR while parameters are due: not SMK's)
-	rts
-.res:	move.w	dsp1n_n,d4
-	add.w	d4,d4
-	lea	dsp1n_out,a0
+	cmpi.b	#3,dsp1n_mode
+	bne.s	.x
+	bsr	dsp1n_leave
+	bra	dsp1_read
+.res:	movea.l	dsp1n_st,a0
 	tst.b	dsp1n_hi
 	bne.s	.hi
 	st	dsp1n_hi
-	bset	#UPD_DRS-8,dsp1n_sr
-	move.b	1(a0,d4.w),d6
+	move.b	1(a0),d6
 	rts
 .hi:	sf	dsp1n_hi
-	bclr	#UPD_DRS-8,dsp1n_sr
-	move.b	(a0,d4.w),d6
-	addq.w	#1,dsp1n_n
-	move.w	dsp1n_n,d4
-	cmp.w	dsp1n_nout,d4
-	beq.s	dsp1n_done
-	rts
-dsp1n_done:
-	sf	dsp1n_mode		; done: as $000-$004 leave it
-	move.w	#$004,upd_state+upd_pc
-	move.w	#$8400,upd_state+upd_sr
-	move.w	#$0080,upd_state+upd_dr
-	move.w	#$00C0,upd_state+upd_b_saved
-	st	upd_parked
-	move.b	#$80,upd_parkrqm
+	move.b	(a0),d6
+	addq.l	#2,a0
+	move.l	a0,dsp1n_st
+	cmpa.l	dsp1n_st+4,a0
+	bne.s	.x
+	move.w	#$0300,dsp1n_mode
 .x:	rts
+
+	include	'smkx_dsp1n.s'
 	endif
 
 ; upd_run, timed into rt_t_dsp1 (1/38400 s, rt_now). Preserves every
@@ -456,15 +474,14 @@ upd_runs:	ds.l	1
 upd_parked:	ds.b	1		; $FF: stopped at a host poll (upd_yield)
 upd_parkrqm:	ds.b	1		; RQM ($80 or 0) that keeps it there
 	ifne	UPD_NATIVE
-dsp1n_mode:	ds.b	1		; 0 the firmware, 1 parameters, 2 results
-dsp1n_hi:	ds.b	1		; the next byte is a word's high byte
+	cnop	0,4
+dsp1n_st:	ds.l	2		; the next word's place and the end of them
+dsp1n_mode:	ds.b	1		; 0 the firmware, 1 parameters, 2 results,
+dsp1n_hi:	ds.b	1		; 3 command poll; the next byte is a high one
 dsp1n_lo:	ds.b	1
 	even
 dsp1n_cmd:	ds.w	1
-dsp1n_need:	ds.w	1		; parameter words
-dsp1n_n:	ds.w	1		; words so far
-dsp1n_nout:	ds.w	1		; result words
-dsp1n_sr:	ds.w	1		; SR as the host sees it
+dsp1n_late:	ds.w	9		; the last projection's data RAM is still to come (byte), its values
 dsp1n_in:	ds.w	8
 dsp1n_out:	ds.w	8
 dsp1n_runs:	ds.l	1

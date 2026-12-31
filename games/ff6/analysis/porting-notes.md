@@ -4052,3 +4052,29 @@ script, so neither the label nor the word looks like code. Fix: one line in `too
 
 Status here: whether this port has such a target was not looked at. (2) needs a reference interpreter for this game; the logging is not in SMK's
 committed copy either, it is some 15 lines around `step()`.
+
+## From games/smk, 2026-12-31: the game code in half its time, and what brought it
+
+SMK's Grand Prix race took 52 ms of game code a step and takes 23 now (F030Arcade Hatari v2.6.1-devel, Dec 31 2026, `6754f703`,
+`--cpu-exact`, emulated, no drawing; `games/smk/analysis/translator.md`, "The race's game code: 52 -> 23 ms a step"). Every compared frame
+of 25 runs still has the reference's WRAM. In the order of what it brought:
+
+1. **Profile first, with Hatari's CPU profiler** (`profile on` at one frame, `profile save` at another, both by a breakpoint on `rt_frames`). Two
+   thirds of the time were the runtime, not translated code: script jumps, coprocessor, register writes. Counting per 65816 instruction
+   had not shown that.
+2. **Translator, 5.4 ms** (`tools/smkx/liveness.py`, `emit.py`): liveness of A, X and Y and of the carry with exact returns (a procedure whose
+   callers are all known returns only to them), words kept in memory order between load, `AND/ORA/EOR` and store, known carries,
+   indexed pointers sorted by one compare, `PLB` and `BIT` in line. The ideas are Axelay's; new are the bitwise operations in memory order, the exact
+   returns, C read directly behind `ADC`, `CMP` and shifts, and calls that save only N and Z (the carry is X; pushing the return
+   address does not touch it). `SMKX_EMIT_OFF=name` leaves one part out.
+3. **`JMP/JSR ($0000,X)` with X in ROM, 6.7 ms**: object scripts. A table a bank with the translated routine for every X, built at start
+   (`rt_build_scripts`, 256 KB a bank), makes it one instruction. Worth it where `rt_dispatch` is called more than some 50 times a step.
+4. **Ten routines written for their purpose, 3 ms together with cheaper calls and compares** (`tools/smkx/natives.txt`, `falcon/smkx_nat.s`; Axelay had the idea first). The hook is
+   `lea .orig(pc),a0 : jmp rt_nat_x : dc.l exit : .orig:`; the routine declines with `jmp (a0)` as long as it has changed nothing, so rare cases
+   stay with the translated code. All ten matched the reference at the first try, because WRAM, A, X, Y, C and V were written down per exit first.
+5. **PPU registers written by a frame's IRQs, 1.2 ms**: an entry of its own for each, the log as a pointer instead of index * 6.
+6. **`MVN` byte by byte through `rt_rb`/`rt_wb`, 1.1 ms for 44 bytes a step**: resolve both ends once if they stay in one piece of memory.
+7. **`movem.l` for copies of 256 to 544 bytes gained nothing** over `move.l (a0)+,(a1)+` with `dbra`: the 16-bit bus is the limit. Against pairs of `move.b`
+   it is more than twice as fast (OAM DMA).
+
+Status here: not taken over; which of it applies to this game was not looked at.

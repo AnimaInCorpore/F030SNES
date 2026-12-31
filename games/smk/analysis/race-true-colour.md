@@ -338,6 +338,9 @@ thousand at a time (`race_check -c SEED`).
 
 - A real Falcon: the link at 32 MHz above all. At the start of a race the
   link is tried at 32 MHz and then at 25 (`link` in the status line).
-- The game's code per step, now what holds the race back.
+- The 68030's part of a picture. The game's code per step was what held the
+  race back; it is less than half as long since
+  ([translator.md](translator.md), "The race's game code"), and the steps
+  a second in the tables above are from before that.
 - Two players can be tested with scripted input only: the runtime has no second
   joypad.
