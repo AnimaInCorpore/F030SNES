@@ -2972,7 +2972,7 @@ A full default SCIVX.TOS rebuild passed with MSYS2's mintelf GCC 15.2 and
 Staging, with SDL_VIDEODRIVER=dummy and SDL_AUDIODRIVER=dummy. No emulator run
 or performance measurement. A temporary untracked ROM alias without spaces
 avoided this machine's make/native-Python argument splitting; removed afterwards.
-Not yet in this copy: take over tools/smkx/dsp_asm.py and the sources.txt LF write in tools/smkx/__main__.py if the same Windows build path is used. This is tooling only; game behavior is unaffected.
+In this copy since 2026-12-31: tools/smkx/dsp_asm.py's DOSBox Staging support (used on macOS with dosbox-staging 0.83.1). Not yet in this copy: the sources.txt LF write in tools/smkx/__main__.py if the same Windows build path is used. This is tooling only; game behavior is unaffected.
 
 ## From F030SCIV, 2026-10-01: LC/LCW compositor and Windows validation
 

@@ -243,6 +243,15 @@ build/race_blit_audit: tools/race_blit_audit.c src/snes_ppu.c src/snes_ppu.h src
   src/ppu_fast.c src/ppu_fast.h src/palette.c src/palette.h | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tools/race_blit_audit.c src/snes_ppu.c src/ppu_fast.c src/palette.c
 
+build/race_code_audit: tools/race_code_audit.c src/snes_ppu.c src/snes_ppu.h src/ppu_internal.h \
+  src/palette.h src/m7_plan.c src/m7_plan.h | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tools/race_code_audit.c src/snes_ppu.c src/m7_plan.c
+
+# The mock-up's course and its check (tools/racemock_data.c).
+build/racemock_data: tools/racemock_data.c src/racemock.h src/snes_ppu.c src/snes_ppu.h src/ppu_internal.h \
+  src/palette.h | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tools/racemock_data.c src/snes_ppu.c -lm
+
 # The race program's test data: Mode 7 rows, their segments and planes (tools/race_pack.c).
 build/race_pack: tools/race_pack.c src/snes_ppu.c src/snes_ppu.h src/ppu_internal.h \
   src/ppu_fast.c src/ppu_fast.h src/palette.c src/palette.h src/m7_plan.c src/m7_plan.h | build
@@ -405,6 +414,59 @@ test-race: $(RACE)/RACETEST.TOS
 	@test -x $(HATARI) || { echo "Patched F030Arcade Hatari missing: $(HATARI)"; exit 1; }
 	python3 scripts/run_smkx.py --program $< --tag racetest --grep RACETEST --fast --timeout 1500
 	@grep -a "RACETEST frames" $(SMKX)/racetest-stderr.log | tail -1 | tee /dev/stderr | grep -q 'differing words 00000000'
+
+# RACEMOCK.TOS (analysis/race-true-colour.md, "The mock-up"): one kart on Mario
+# Circuit 1, the track in true colour by 68030 code the DSP writes. A time
+# trial on the reference interpreter gives the course: straight on until frame
+# 2150, then all the way round to the left, from 2700 on to the right.
+# play-racemock runs it in the patched Hatari's window; test-racemock checks
+# its pictures against the reference and times it.
+MOCK := $(RACE)/mock
+MOCK_INPUT := 300:8000,306:0,350:800,356:0,400:8000,406:0,450:400,456:0,500:8000,506:0,600:8000,606:0,701:8000,707:0,801:8000,807:0,965:200,971:0,1125:100,1131:0,1365:8000,1371:0,1465:8000,1471:0,1665:8000,2150:8200,2700:8100
+$(MOCK)/snap/.stamp: build/ref65816 $(SMKX)/smk.sfc
+	mkdir -p $(@D)
+	REF_INPUT="$(MOCK_INPUT)" REF_SNAP_EVERY=25 REF_SNAP_FROM=1700 REF_SNAP_DIR=$(@D) \
+	  build/ref65816 $(SMKX)/smk.sfc $(DSP1_BIN) 3200 > $(@D)/run.log
+	touch $@
+# the start (frame 1700), the kart turning right (3000), and all from 2150 on
+$(MOCK)/racemock.dat: build/racemock_data $(MOCK)/snap/.stamp
+	build/racemock_data pack $(SMKX)/smk.sfc $@ $(MOCK)/snap/F00006A4.BIN $(MOCK)/snap/F0000BB8.BIN \
+	  $(MOCK)/snap/F00006A4.BIN $$(ls $(MOCK)/snap/F*.BIN | awk -F/ '$$NF >= "F0000866"')
+$(MOCK)/racemock.bin: falcon/dsp/racemock.asm tools/smkx/dsp_asm.py
+	mkdir -p $(MOCK)
+	python3 -m tools.smkx.dsp_asm $< $@
+$(MOCK)/m7_plan.o: src/m7_plan.c src/m7_plan.h
+	mkdir -p $(MOCK)
+	$(CROSS_CC) $(CROSS_CFLAGS) -c -o $@ $<
+define MOCK_PROGRAM
+$(MOCK)/$(1)/RACEMOCK.TOS: falcon/racemock.s src/racemock.c src/racemock.h src/m7_plan.h src/smkx_prof.h \
+  $(MOCK)/racemock.bin $(MOCK)/racemock.dat $(MOCK)/m7_plan.o
+	mkdir -p $$(@D)
+	$(CROSS_CC) $(CROSS_CFLAGS) $(2) -c -o $(MOCK)/$(1)/main.o src/racemock.c
+	$(VASM) -Felf -m68030 -quiet -nowarn=62 $(2) -I$(MOCK) -o $(MOCK)/$(1)/glue.o falcon/racemock.s
+	$(VLINK) -b ataritos -tos-flags 1 -M$(MOCK)/$(1)/racemock.map -o $$@ $(MOCK)/$(1)/glue.o \
+	  $(MOCK)/$(1)/main.o $(MOCK)/m7_plan.o
+endef
+$(eval $(call MOCK_PROGRAM,play,))
+$(eval $(call MOCK_PROGRAM,test,-DRM_CHECK=1))
+
+.PHONY: racemock play-racemock test-racemock
+racemock: $(MOCK)/play/RACEMOCK.TOS
+play-racemock: racemock
+	@test -x $(HATARI) || { echo "Patched F030Arcade Hatari missing: $(HATARI)"; exit 1; }
+	$(HATARI) --machine falcon --cpuclock 16 --dsp emu --memsize 14 --ttram 0 \
+	  --tos $(abspath $(TOS404)) --fast-boot true --cpu-exact true --compatible true --patch-tos true \
+	  --monitor rgb --sound off --joy0 none --joy1 none --confirm-quit off --alert-level fatal \
+	  --fast-forward false $(MOCK)/play/RACEMOCK.TOS
+
+# The pictures are always the same 40 files, and the program says when it has
+# written them all, so an earlier run's cannot pass for this one's.
+test-racemock: $(MOCK)/test/RACEMOCK.TOS build/racemock_data
+	@test -x $(HATARI) || { echo "Patched F030Arcade Hatari missing: $(HATARI)"; exit 1; }
+	python3 scripts/run_smkx.py --program $< --tag racemock --grep RACEMOCK --fast --timeout 300
+	@grep -aq "RACEMOCK done" $(SMKX)/racemock-stderr.log
+	@grep -a "RACEMOCK lost" $(SMKX)/racemock-stderr.log | tail -1 | grep -q ' 00000000'
+	build/racemock_data check $(MOCK)/racemock.dat $(MOCK)/test/SHOT*.BIN
 
 smkx: $(SMKX)/flags.stamp
 	@$(MAKE) --no-print-directory $(SMKX)/SMKX.TOS

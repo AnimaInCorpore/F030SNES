@@ -106,6 +106,11 @@ frames from the reference interpreter, and timed. `make test-race` makes the fra
 packs them (`tools/race_pack.c`) and runs RACETEST.TOS; design, record and next steps in
 [analysis/race-program.md](analysis/race-program.md).
 
+`make play-racemock` opens a mock-up of the other way to draw the race: one kart to drive on Mario
+Circuit 1, the track in true colour by 68030 code that the DSP writes for every picture (cursor keys,
+Backspace back to the start, Esc leaves). `make test-racemock` checks its pictures against the reference and
+times it. Not the game's code; see [analysis/race-true-colour.md](analysis/race-true-colour.md).
+
 ## Controls
 
 Keyboard as pad 1, by key position on a QWERTY layout (Atari scancodes):

@@ -161,3 +161,7 @@ come.
 - Then the sky rows, the sprites (the DSP or the Blitter for the track:
   the counts are in `mode7-25fps.md`), the 1P map kept, and the switch in
   the runtime.
+- An alternative to four planes, not planned: the track in true colour, drawn
+  by 68030 code the DSP writes. Counted, and a mock-up to drive
+  (`make play-racemock`): `race-true-colour.md`. It needs R2 and R3 first,
+  too.
