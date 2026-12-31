@@ -107,8 +107,8 @@ in [analysis/list-compositor-smk.md](analysis/list-compositor-smk.md).
 
 **Races** have their own renderer (`src/smkx_race.c`, `falcon/smkx_race.s`, `falcon/dsp/racetc.asm`): the
 track in true colour by code that the DSP writes, sky and sprites by code compiled once. Two switches:
-`make smkx SMKX_RACE_EVERY=2` draws only every second step of the game (11.8 steps and 5.9 pictures a second in
-Grand Prix instead of 9.8 and 9.8), `SMKX_RACE=0` goes back to four planes (15.4 and 2.0). How it works, times and
+`make smkx SMKX_RACE_EVERY=2` draws only every second step of the game (12.2 steps and 6.1 pictures a second in
+Grand Prix instead of 9.9 and 9.9), `SMKX_RACE=0` goes back to four planes (15.8 and 2.0). How it works, times and
 what is open: [analysis/race-true-colour.md](analysis/race-true-colour.md), "In the game".
 
 An earlier way to draw the race in four planes (`falcon/dsp/race.asm`, not used by the game): so far the

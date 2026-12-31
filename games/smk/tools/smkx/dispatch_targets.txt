@@ -18,6 +18,11 @@ $80F82D
 $80F7C9
 $80F7DE
 
+# The first routine of the object script at $80E2C1 (DATA_80E2C1), which the
+# Bowser Castle courses and Rainbow Road use: LDY $B4, then on into
+# CODE_80E2E1. The listing reads its bytes as `DATA_80E2DF: dw CODE_80B4A4`.
+$80E2DF
+
 # Frame-step scripts in bank $81 (DATA_81891B, DATA_81892D, DATA_8189E5):
 # a bank-$81 routine word followed by a raw bank-$80 word.
 $80BA61

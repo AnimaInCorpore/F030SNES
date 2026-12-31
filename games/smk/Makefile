@@ -265,12 +265,12 @@ build/race_check build/race_check_ring: tools/race_check.c src/smkx_race.c src/s
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(if $(findstring ring,$@),-DHEAP_UNITS=36000) $(LDFLAGS) -o $@ tools/race_check.c \
 	  src/snes_ppu.c src/m7_plan.c
 
-# Every run of race-snaps: its frames as they are, and with other sprites at random.
+# Every run of race-snaps: its frames as they are, with other sprites, and with other words in the course at random.
 check-race: build/race_check build/race_check_ring $(SMKX)/smk.sfc
 	@test -d build/census || $(MAKE) --no-print-directory race-snaps
-	@ls -d build/census/*/ | xargs -P 8 -I{} sh -c 'for t in "race_check" "race_check -r 1" "race_check_ring -r 2"; do \
-	  r=$$(build/$$t $(SMKX)/smk.sfc {}F*.BIN 2>&1) || { echo "{} $$t: $$r"; exit 1; }; \
-	  echo "{} $$t: $$(echo "$$r" | head -1)"; done'
+	@ls -d build/census/*/ | xargs -P 8 -n 1 sh -c 'for t in "race_check" "race_check -r 1" "race_check_ring -r 2" "race_check -c 3"; do \
+	  r=$$(build/$$t $(SMKX)/smk.sfc $$0F*.BIN 2>&1) || { echo "$$0 $$t: $$r"; exit 1; }; \
+	  echo "$$0 $$t: $$(echo "$$r" | head -1)"; done'
 
 build/race_code_audit: tools/race_code_audit.c src/snes_ppu.c src/snes_ppu.h src/ppu_internal.h \
   src/palette.h src/m7_plan.c src/m7_plan.h | build

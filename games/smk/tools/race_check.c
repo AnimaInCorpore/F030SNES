@@ -82,8 +82,11 @@ static uint8_t texel_of(uint32_t w) { return (uint8_t)(dsp_vram[w] >> 8); }
 static void send_row(const uint8_t *lb)
 {
     uint32_t last = NO_PIXEL << 8;
+    int alone = 0;                                     /* the last pixel's colour has no register, nor a partner */
     for (int x = 0; x < 256; x++) {
         uint32_t w = dsp_unit[lb[x]];
+        if (alone && (w >> 16) == 0xD0) { rec[-3] = 0x2CFC; rec[-1] = (uint16_t)w; alone = 0; continue; }
+        alone = (w >> 16) == 0xD0;
         if (w == last) { rec--; send(w - 0x100000); last = 0; continue; }
         last = w;
         if ((w >> 16) == 0xD0) { send(0x3CFC00); send((w & 0xFFFF) << 8); send(0x4E7100); last = 0; }
@@ -211,6 +214,7 @@ static uint16_t *race_run(const uint16_t *c, const uint32_t *regs)
         if (op >= 0x3CC0 && op < 0x3CCE) OUT(r[op - 0x3CC0]);
         else if (op >= 0x2CC0 && op < 0x2CCE) { OUT(r[op - 0x2CC0] >> 16); OUT(r[op - 0x2CC0]); }
         else if (op == 0x3CFC) OUT(*c++);
+        else if (op == 0x2CFC) { OUT(c[0]); OUT(c[1]); c += 2; }
         else if (op == 0x3CF9) { OUT(*(uint32_t *)POINTER(L(c)) >> 16); c += 2; }
         else if (op == 0x2CF9) { uint32_t v = *(uint32_t *)POINTER(L(c)); OUT(v >> 16); OUT(v); c += 2; }
         else if (op == 0x4E71) {}
@@ -229,7 +233,6 @@ static uint16_t *race_run(const uint16_t *c, const uint32_t *regs)
             c += 3;
         }
         else if (op == 0x23FC) { *(uint32_t *)POINTER(L(c + 2)) = L(c); c += 4; }
-        else if (op == 0x263C) { r[3] = L(c); c += 2; }
         else fail("unknown instruction", op);
     }
 }
@@ -367,6 +370,20 @@ static void random_sprites(Snap *s)
     }
 }
 
+/* Other words in the course, in most frames: a few, or as many as a frame of the course select loads (and more, which is
+ * another course); the next frame has its own again */
+static void random_course(Snap *s)
+{
+    uint8_t *v = s->file + (s->in.vram - s->file);
+    if (!any(4)) return;
+    int n = any(2) ? 1 + (int)any(12) : 1 + (int)any(1200), kinds = 1 + (int)any(3);       /* texels, characters, both */
+    for (int run = 0, w = 0; n--; w++, run--) {
+        if (run <= 0) { w = (int)any(16384); run = 1 + (int)any(200); }
+        if (kinds & 1) v[(w & 16383) * 2 + 1] = (uint8_t)any(256);
+        if (kinds & 2) v[(w & 16383) * 2] = (uint8_t)any(256);
+    }
+}
+
 static uint8_t shown[PPU_H][PPU_W], lit[PPU_H], bright_of[PPU_H];
 
 static void ref_row(const PpuInput *in, const Regs *s, int row, uint8_t *out)
@@ -408,8 +425,9 @@ int main(int argc, char **argv)
     falcon = argc > 1 && !strcmp(argv[1], "-f");
     argc -= falcon; argv += falcon;
     int random = argc > 2 && !strcmp(argv[1], "-r");
-    if (random) { seed = (uint32_t)atol(argv[2]); argc -= 2; argv += 2; }
-    if (argc < 3) { fprintf(stderr, "usage: race_check [-v] [-f | -r SEED] rom.sfc F*.BIN\n"); return 2; }
+    int course = argc > 2 && !strcmp(argv[1], "-c");
+    if (random || course) { seed = (uint32_t)atol(argv[2]); argc -= 2; argv += 2; }
+    if (argc < 3) { fprintf(stderr, "usage: race_check [-v] [-f | -r SEED | -c SEED] rom.sfc F*.BIN\n"); return 2; }
     long size, frames = 0, taken = 0;
     rom = load(argv[1], &size);
     for (int i = 0; i < 256; i++) identity[i] = (uint8_t)i;
@@ -432,6 +450,7 @@ int main(int argc, char **argv)
         if (i < argc) {
             open_snap(now, argv[i]);
             if (random) random_sprites(now);
+            if (course) random_course(now);
             for (int p = 0; p < 128; p++)
                 if (memcmp(rt_vram + p * 512, now->in.vram + p * 512, 512)) {
                     rt_vram_dirty[p] = 1;

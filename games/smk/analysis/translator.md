@@ -104,6 +104,14 @@ with its table:
   way). Scripts at `$85DC00-$85DD73` name them; CODE_85E0C0 calls them
   through `JSR ($0000,x)`.
 
+- `$80E2DF` (2026-12-31), the first routine of the object script at
+  `$80E2C1`, on the courses with Thwomps (Bowser Castle 1-3, Rainbow Road).
+  The listing has `DATA_80E2DF: dw CODE_80B4A4`, but the bytes `A4 B4` are
+  `LDY $B4`, which runs on into `CODE_80E2E1`. Without the entry the program
+  stops with the dispatch miss once the script comes up: seen at the start of
+  the race on Bowser Castle 2 (frame 1497); on the other three the reference
+  gets there later in the race.
+
 The runtime reports each miss with its 24-bit target and the dispatch
 site; a target inside a data label is the sign of this case.
 
@@ -115,6 +123,27 @@ $B4 : RTS`). It showed up as a dispatch miss at frame 9,858, after the
 demo race. A scan of the script area for words pointing into it found no
 other one that decodes as code (the rest point at script cells, which
 start with handler words).
+
+### Are targets still missing? (2026-12-31)
+
+A copy of `tools/ref65816.c` that prints each new pair of site and target of
+`JMP (abs)`, `JMP (abs,x)`, `JML [abs]` and `JSR (abs,x)` played 40,000 frames
+of the attract loop and two runs of 12,000 race frames each, with random
+steering, jumps and items, of the 15 open time trials, three Grand Prix cups
+(1P and 2P), 15 match races and four battle courses, then the Special Cup's
+five courses (time trial; at the course list L R L R L L R R A). 8,000 frames
+take a second. Each target was looked up in `smkx_dispatch`
+(`build/smkx/smk_tables.s`) or, for a fixed table, in the table's own words.
+Of 777 pairs only `$80E2DF` was missing, from two sites (`$80C2E9`,
+`$80C9E5`). Not covered: a Grand Prix to its end with the ceremony, 100 and
+150 cc, and whatever random driving does not reach.
+
+With the entry, all 20 courses ran on the emulated Falcon (time trial, about
+1,300 race frames each, the same random driving): 60,799 frames compared with
+the reference as `make check-ref` does, every WRAM sum equal, no miss. The
+race pictures of Bowser Castle 2 and 3 and Rainbow Road, one in 20 frames, are
+exact as well (186 compared; Bowser Castle 3 up to frame 2065, before the
+script comes up there).
 
 ## Runtime (falcon/smkx_rt.s)
 

@@ -7,6 +7,7 @@
 ;   move.w Rn,(a6)+                 a pixel
 ;   move.l Rn,(a6)+                 two of one colour
 ;   move.w #colour,(a6)+ and nop    a pixel of a colour that has no register
+;   move.l #colours,(a6)+           two such, side by side
 ;
 ; and rts behind the last row. The registers are the 68030's business, and a6
 ; if no address comes first. The first unit is padding; FLUSH nops push the
@@ -83,7 +84,7 @@ PATTERN	equ	$35A7C9
 TIE	equ	14		; SSI CRB: transmit interrupt enable
 MARGIN	equ	288		; more than goes out between two looks: a row takes
 				; up to 6,500 cycles, a unit 32
-ROOM	equ	800		; a row's units at worst: 256 * 3
+ROOM	equ	800		; more than a row's units at worst: 128 * 4
 FLUSH	equ	33
 NONE	equ	$300000		; no unit: equals none, and see em_px
 PAIR	equ	$100000		; move.w Rn,(a6)+ - move.l Rn,(a6)+
@@ -334,6 +335,8 @@ emit:	move	#>RSIZE-1,x0
 	move	y:OUTW,r3
 	move	#LB,r5
 	move	#>PAIR,y1
+	move	#>$80,y0		; times this is << 8, in a product's low word
+	move	#-3,n3
 	move	#>NONE,a
 	move	y:(r5)+,r2
 	do	#256,em_e
@@ -358,14 +361,29 @@ em_sp:	jne	em_im
 	sub	y1,a	(r3)-		; the last move.w becomes a move.l, which
 	move	a1,x1			; equals no unit: a third pixel starts anew
 	jmp	em_put
-em_im:	move	#>$3CFC00,x0		; move.w #colour,(a6)+
-	move	x0,y:(r3)+
-	move	x1,a
-	rep	#8
-	lsl	a
-	move	a1,y:(r3)+
-	move	#>$4E7100,x1		; and a nop: what em_put stores has to be an
+em_im:	mpy	x1,y0,b	#>$4E7100,x0
+	cmp	x0,a	#>$3CFC00,x1	; move.w #colour,(a6)+
+	jeq	em_two
+	move	x1,y:(r3)+
+	move	b0,y:(r3)+
+	move	x0,x1			; and a nop: what em_put stores has to be an
 	jmp	em_put			; instruction, and to compare as NONE does
+; Behind such a pixel, whose nop is the last unit: the three become move.l
+; #colours,(a6)+. Its last word is any colour, so A must not hold it, and
+; em_put is passed by: the loop is counted here
+em_two:	move	(r3)-
+	move	#>$2CFC00,x1
+	move	b0,y:(r3)+
+	move	x1,y:(r3+n3)
+	move	#>NONE,a
+	movec	lc,b
+	move	#>1,x0
+	sub	x0,b
+	jeq	em_tw1
+	movec	b1,lc
+	jmp	em_px
+em_tw1:	enddo
+	jmp	em_e
 
 	if	@cvi(*)>$200
 	fail	'the program is larger than the internal program RAM'

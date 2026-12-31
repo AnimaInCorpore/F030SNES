@@ -7,7 +7,7 @@
 
 	xdef	race_run,race_flush,race_record,race_recorded,race_clock,race_show
 	xdef	race_image,race_image_end,race_ext,race_ext_end
-	xdef	race_compile,race_objects,race_restore
+	xdef	race_compile,race_objects,race_restore,race_columns
 	xref	race_fifth,race_empty,race_special,race_make
 
 ; void race_run(const uint16_t *code, const uint32_t *regs): the colours into
@@ -205,6 +205,40 @@ race_restore:
 	movem.l	(sp)+,d2-d3/a2/a5-a6
 	rts
 
+; int race_columns(const uint16_t **codes, uint16_t *at, int tx, int n,
+;   int mask, uint32_t backdrop): runs the code of n columns of cells of the
+; sky, tx, tx + 1, ... (& mask), side by side from at on. Stops before one
+; that has none; returns how many are left. The code keeps all registers but
+; d0-d2 and a6; the backdrop is in d3
+race_columns:
+	movem.l	d2-d7/a2-a6,-(sp)
+	movem.l	48(sp),a2-a3		; the codes, the page
+	movem.l	56(sp),d4-d6
+	move.l	68(sp),d3
+	lea	race_empty,a4
+	add.w	d4,d4
+	add.w	d4,d4
+	add.w	d6,d6
+	add.w	d6,d6
+	bra.s	.n
+.l:	and.w	d6,d4
+	move.l	(a2,d4.w),d7
+	beq.s	.x
+	move.l	d7,a0
+	cmpa.l	a4,a0
+	beq.s	.e
+	move.l	a3,a6
+	jsr	(a0)
+.e:	addq.w	#4,d4
+	lea	16(a3),a3
+	subq.w	#1,d5
+.n:	tst.w	d5
+	bne.s	.l
+.x:	moveq	#0,d0
+	move.w	d5,d0
+	movem.l	(sp)+,d2-d7/a2-a6
+	rts
+
 ; void race_objects(Objects *o): the sprites of a half into the list, the last
 ; first; its twin in C, for the check, is in src/smkx_race.c
 ; a1 the list, a2 the OAM's high table, a3 the sprite, a4 Rows, a5 o,
@@ -238,16 +272,17 @@ race_objects:
 	move.b	o_first(a5),d4
 	move.b	o_span(a5),d6
 	moveq	#127,d7
+	bra.s	.loop
+; From here to the last bra .next is what most sprites take, 228 bytes: it has
+; to stay below the instruction cache's 256, so what is rare is behind it
+.next:	dbra	d7,.loop
+	bra	.out
 .loop:	subq.l	#4,a3
 	move.b	1(a3),d0
 	sub.b	d4,d0
 	cmp.b	d6,d0
-	bcs.s	.seen
-.next:	dbra	d7,.loop
-.out:	move.l	a1,o_out(a5)
-	movem.l	(sp)+,d2-d7/a2-a6
-	rts
-.seen:	moveq	#0,d2
+	bcc.s	.next
+	moveq	#0,d2
 	move.b	1(a3),d2		; its row
 	moveq	#3,d1
 	eor.w	d7,d1
@@ -257,24 +292,11 @@ race_objects:
 	move.b	(a3),d3			; its column
 	move.l	o_small(a5),a0
 	lsr.w	#1,d1			; C: left of the picture; 1: 16 x 16, else 8 x 8
-	bcs.s	.left
+	bcs	.left
 	tst.w	d1
 	beq.s	.x
 	cmpi.w	#248,d3
 	bhi	.special
-	move.l	a6,a0
-	bra.s	.x
-.left:	subi.w	#256,d3
-	tst.w	d1
-	bne.s	.left16
-	cmpi.w	#-8,d3
-	ble.s	.next			; not in the picture
-	bra.s	.x
-.left16:
-	cmpi.w	#-16,d3
-	ble.s	.next
-	cmpi.w	#-8,d3
-	blt	.special
 	move.l	a6,a0
 .x:	move.b	d2,d0
 	sub.b	o_least(a5),d0
@@ -297,14 +319,10 @@ race_objects:
 	move.l	(a0,d0.w*4),d5
 	beq	.make
 .have:	cmpa.l	a6,a0			; (one without a pixel counts, too)
-	bne.s	.count1
-	addq.b	#2,(r_load,a4,d2.w)
-	subq.b	#2,(r_load+16,a4,d2.w)
-	bra.s	.counted
-.count1:
-	addq.b	#1,(r_load,a4,d2.w)
-	subq.b	#1,(r_load+8,a4,d2.w)
-	addq.l	#1,o_singles(a5)
+	lea	(r_load,a4,d2.w),a0	; (leaves the CCR)
+	bne	.count1
+	addq.b	#2,(a0)
+	subq.b	#2,16(a0)
 .counted:
 	cmpi.l	#race_empty,d5
 	beq	.next
@@ -317,13 +335,7 @@ race_objects:
 	move.l	#$4cf93fff,(a1)+	; movem.l the palette,d0-d7/a0-a5
 	move.l	o_pals(a5,d0.w*2),(a1)+
 .pal:	tst.w	-2(a0)
-	bpl.s	.call
-	cmp.w	o_fifth(a5),d0
-	beq.s	.call
-	move.w	d0,o_fifth(a5)
-	move.w	#$23fc,(a1)+		; move.l #,race_fifth
-	move.l	o_five(a5,d0.w*2),(a1)+
-	move.l	#race_fifth,(a1)+
+	bmi	.fifth
 .call:	ext.l	d3
 	add.l	d3,d3
 	add.l	(a4,d2.w*4),d3
@@ -338,6 +350,35 @@ race_objects:
 	move.l	d5,(a0)+
 	move.l	a0,o_spots(a5)
 	bra	.next
+
+.out:	move.l	a1,o_out(a5)
+	movem.l	(sp)+,d2-d7/a2-a6
+	rts
+.left:	subi.w	#256,d3
+	tst.w	d1
+	bne.s	.left16
+	cmpi.w	#-8,d3
+	ble	.next			; not in the picture
+	bra	.x
+.left16:
+	cmpi.w	#-16,d3
+	ble	.next
+	cmpi.w	#-8,d3
+	blt	.special
+	move.l	a6,a0
+	bra	.x
+.count1:
+	addq.b	#1,(a0)
+	subq.b	#1,8(a0)
+	addq.l	#1,o_singles(a5)
+	bra	.counted
+.fifth:	cmp.w	o_fifth(a5),d0
+	beq	.call
+	move.w	d0,o_fifth(a5)
+	move.w	#$23fc,(a1)+		; move.l #,race_fifth
+	move.l	o_five(a5,d0.w*2),(a1)+
+	move.l	#race_fifth,(a1)+
+	bra	.call
 .make:	movem.l	d1/a0-a1,-(sp)
 	moveq	#0,d5
 	cmpa.l	a6,a0

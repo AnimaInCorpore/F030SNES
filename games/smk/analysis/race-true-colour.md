@@ -8,7 +8,7 @@ the colours in registers. The pixel, colour, run and unit counts below are
 exact, their times a model; a mock-up measures it, and since the same day the
 game draws its races this way ("In the game", the last section).
 
-**Result:** the game's races run on it, exact, with 9.8 instead of 2.0
+**Result:** the game's races run on it, exact, with 9.9 instead of 2.0
 pictures a second in Grand Prix (emulated). The study's own estimate was more
 careful: it costs the DSP and the link more than four planes, and for two
 players it expected no gain.
@@ -154,7 +154,8 @@ fast.
 
 What differs from the count above: the plain coding, one set of 14 colours for
 the whole course, pairs only within a row, and a colour without a register
-takes three units (`move.w #colour,(a6)+` and a `nop`). That keeps the DSP's
+takes three units (`move.w #colour,(a6)+` and a `nop`; since 2026-12-31 two
+of them side by side share the three as `move.l #colours,(a6)+`). That keeps the DSP's
 loop at 5 cycles a pixel: one `jnr` after the compare catches both the same
 colour again and a colour without a register (`emit` in `racetc.asm`).
 
@@ -250,10 +251,15 @@ link at 32 MHz, no snapshots, scripted input; the race only:
 
 | | four planes: steps/s | pictures/s | true colour: steps/s | pictures/s |
 | --- | ---: | ---: | ---: | ---: |
-| Grand Prix, 1P | 15.4 | 2.0 | 9.8 | 9.8 |
-| the same, `SMKX_RACE_EVERY=2` | | | 11.8 | 5.9 |
-| Time trial (cup 1, course 5) | 26.1 | 3.6 | 14.0 | 13.9 |
-| Grand Prix, 2P | 13.7 | 2.3 | 7.7 | 7.5 |
+| Grand Prix, 1P (Mario Circuit 1) | 15.8 | 2.0 | 9.9 | 9.9 |
+| the same, `SMKX_RACE_EVERY=2` | | | 12.2 | 6.1 |
+| Grand Prix, 1P (cup 3, course 1: animated characters) | 14.8 | 2.2 | 8.1 | 8.1 |
+| Time trial (cup 1, course 5) | 26.6 | 3.7 | 14.7 | 14.5 |
+| Grand Prix, 2P | 14.2 | 2.4 | 8.1 | 7.8 |
+
+(Measured again with the changes of the next section, and with
+`scripts/smkx_game_time.py` no longer counting the printing after the last
+frame as race time; both columns gained from the latter.)
 
 **The race itself runs slower:** SMK moves one step a frame, and the frame now
 waits for its picture. `SMKX_RACE_EVERY=n` draws every nth step only.
@@ -262,9 +268,13 @@ Milliseconds of 68030 time a picture:
 
 | | walk | input | order | sky | sprites | track | list | all |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Grand Prix, 1P | 1.8 | 2.7 | 1.9 | 3.5 | 12.8 | 11.7 | 5.1 | **39.5** |
-| Time trial | 1.8 | 2.0 | 1.9 | 7.2 | 6.7 | 12.0 | 2.7 | **34.2** |
-| Grand Prix, 2P | 1.8 | 2.4 | 2.4 | 10.4 | 11.7 | 22.5 | 6.9 | **58.0** |
+| Grand Prix, 1P | 2.1 | 2.6 | 1.9 | 3.3 | 12.1 | 11.4 | 4.9 | **38.3** |
+| the same, cup 3, course 1 | 2.4 | 11.5 | 1.9 | 5.4 | 19.2 | 11.3 | 5.9 | **57.6** |
+| Time trial | 2.1 | 1.9 | 1.9 | 7.7 | 5.3 | 11.6 | 2.6 | **33.0** |
+| Grand Prix, 2P | 2.1 | 2.4 | 2.4 | 14.3 | 8.8 | 22.7 | 5.7 | **58.2** |
+
+(Averages over whole runs. What a change brings is in the next section, over
+the same steps before and after.)
 
 Entering a race takes 0.3 s once. The game's own code takes 58 ms a step in
 Grand Prix (52 with four planes), 31 in time trial, 68 for two players: it is
@@ -273,6 +283,56 @@ now the larger half. On a course with sprites behind the track (time trial cup
 in the track.
 
 The program needs 7.3 MB instead of 5.9, so still a 14 MB machine.
+
+### What F030TREX found later, and what it is worth here (2026-12-31)
+
+F030TREX's torus became faster after the study above (its OPTIMIZATION.md 3.23
+and 3.23a: 14.0 to 15.5, with another stream 17.3 pictures a second). It waits
+for the DSP; SMK does not. Measured with a counter in the renderer: in Grand
+Prix and time trial the DSP needs 37 to 39 ms an order and was done before the
+next step every time (750 and 681 steps), for two players 71 ms, and 2 % of the
+steps came too early. So a faster DSP program or a shorter stream alone gives a
+one-player race nothing.
+
+| F030TREX | here |
+| --- | --- |
+| Sampling and emitting in one DSP loop | no gain: nothing waits for the DSP. Not done |
+| Stream of colour pairs instead of code | fewer units, but its 68030 loop took 33 instead of 23 ms there. Not done |
+| Loops that push each other out of the 256-byte cache | **done:** the sprite loop `race_objects` took 306 bytes on its usual path, now 228 |
+| Background only where the next picture will not be | small: of 32 sprites on the Grand Prix map 5 to 8 stand still from one use of a page to the next. Not done |
+| Two playback tracks instead of four | the race plays no sound yet; for later |
+| Making one long move of two units already in the ring | **done** for colours without a register: `move.l #colours,(a6)+` for two neighbours, 3 units instead of 6. Nearly all of them have such a neighbour (up to 1,970 of 2,110 a picture) |
+
+Looking for where the time goes also found three things of this renderer's own:
+
+- **Another course took ten seconds a picture.** Each changed word of the
+  course walked its character's list of map pixels. The time trial's course
+  select loads a course a thousand words a frame and stood still for 30 s (27
+  pictures); now it is 3 s in all, over 49 pictures. Animated characters did the same on a small
+  scale in the race: they are gone through once for all their texels
+  (`map_texels_changed`), and many words at once in one pass over the map
+  (`map_words_changed`).
+- **Two shapes of frame.** With animated characters, frames that load them
+  alternate with frames that do not, and each change was read row by row
+  (about 35 ms). Two shapes are remembered now.
+- The sky's columns are called by a small loop instead of through a list.
+
+Before and after, the same steps of the same runs (steady racing; Hatari as
+above):
+
+| | steps/s before | after | ms a picture before | after |
+| --- | ---: | ---: | ---: | ---: |
+| Grand Prix, Mario Circuit 1 | 9.90 | 10.02 | 40.4 | 39.1 |
+| Grand Prix, cup 3, course 1 | 4.55 | 8.63 | 157.7 | 54.0 |
+| Time trial, cup 1, course 5 | 15.19 | 15.50 | 32.2 | 31.1 |
+| Grand Prix, 2P | 7.74 | 7.85 | 62.7 | 61.5 |
+
+The first, third and last row are the cache, the long moves and the sky's loop,
+1 to 2 %, so that is what F030TREX's later ideas are worth here at most; the
+second row is the animated characters.
+
+`make check-race` now also changes words of the course at random, a few or a
+thousand at a time (`race_check -c SEED`).
 
 ### Open
 

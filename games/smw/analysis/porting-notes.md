@@ -4844,3 +4844,37 @@ SMK's races have their own renderer (`games/smk/analysis/race-true-colour.md`, "
 
 Status here: (3) and (5) are **not yet in this copy**; (3) is of use only to a renderer that compares VRAM itself. Which scenes of this game (1) would
 suit was not looked at.
+
+## From games/smk, 2026-12-31: what F030TREX's faster torus is worth to a game, and two traps in measuring
+
+Checked for SMK's race renderer (`games/smk/analysis/race-true-colour.md`, "What F030TREX found later"; patched Hatari `v2.6.1-devel
+(Dec 31 2026)`, `6754f703`; not a physical Falcon).
+
+1. **Count first who waits.** The torus got faster in the DSP and on the link, because it waits for both. SMK's one-player race never did
+   (0 of 750 steps): the game's own code runs while the DSP works. There only 68030 time counts.
+2. **The 256-byte instruction cache:** a loop in assembly whose usual path spans more than 256 bytes throws itself out each time round. Moving
+   the rare branches behind it (306 to 228 bytes) took 0.6 to 0.8 ms off 13.6 a picture, with no instruction less on the usual path worth naming.
+3. **Lists of pixels by character:** if several texels of a character change, go through its list once for all, not once per texel. An animated
+   character cost 106 ms a picture that way, another course coming in 10 s.
+4. **A frame's shape may alternate** (with and without the writes that load an animation): remember two, if recognising one saves reading HDMA row by row.
+5. **`scripts/smkx_game_time.py` counted the printing after the last frame** as time of the race, 2 to 3 s of a run: skip a timing line whose
+   frame is that of the line before. And look at whole runs, menus included: a standstill of 30 s in the course select was not in any figure
+   for the race.
+
+Status here: (5) does not apply, this port has no such script; for the rest nothing was looked at in this port's code.
+
+## From games/smk, 2026-12-31: an instruction the listing keeps as a table word, and how to look for missing dispatch targets in bulk
+
+SMK stopped with "pointer dispatch to an untranslated target" on Bowser Castle 2; three more courses reach the same target. The listing had `DATA_80E2DF: dw CODE_80B4A4`; the
+bytes `A4 B4` are `LDY $B4`, the start of a handler that runs on into the next code label. The word that names it is `dw DATA_80E2DF` in an object
+script, so neither the label nor the word looks like code. Fix: one line in `tools/smkx/dispatch_targets.txt`.
+
+1. **Sign of the case:** a one- or two-byte data item directly in front of a code label, named by a script word where handlers stand.
+   Decoding every data label statically gave hundreds of false hits; it only helped as a cross-check.
+2. **What finds them all at once:** let the reference interpreter print each new (site, target) of opcodes `6C`, `7C`, `DC` and `FC`, play every
+   mode with random input, and look each target up in `smkx_dispatch` (for a fixed table: in the table's own words). SMK's `tools/ref65816.c` makes
+   8,000 frames a second, so 81 runs over all modes took 43 s, against one Falcon run per course.
+3. Then `make check-ref`'s sums on the Falcon for the courses concerned: a new entry also has to be translated right, not only be found.
+
+Status here: whether this port has such a target was not looked at. (2) needs a reference interpreter for this game; the logging is not in SMK's
+committed copy either, it is some 15 lines around `step()`.

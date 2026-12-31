@@ -123,10 +123,12 @@ render profile, see analysis/translator.md "Render profile"):
    h. Races in true colour (done 2026-12-31, on by default,
       [analysis/race-true-colour.md](analysis/race-true-colour.md), "In the
       game"): the DSP writes the 68030 code that draws the track. All race
-      kinds, every compared picture exact; Grand Prix 9.8 pictures a second
-      instead of 2.0, time trial 13.9 instead of 3.6, two players 7.5
-      instead of 2.3 (emulated). The game's steps a second fell from 15.4 to
-      9.8, 26.1 to 14.0 and 13.7 to 7.7, as each waits for its picture. Next:
+      kinds, every compared picture exact; Grand Prix 9.9 pictures a second
+      instead of 2.0, time trial 14.5 instead of 3.7, two players 7.8
+      instead of 2.4 (emulated). The game's steps a second fell from 15.8 to
+      9.9, 26.6 to 14.7 and 14.2 to 8.1, as each waits for its picture.
+      F030TREX's later findings are weighed there: nothing waits for the DSP
+      in one-player races, so only the 68030's part can get faster. Next:
       a real Falcon (the link at 32 MHz), then faster game code, which is now
       the larger half of a step (58 of about 100 ms in Grand Prix).
 3. SSI: 256x224 at 4 planes is 28,672 bytes a frame: 36.45 ms at the
@@ -135,7 +137,11 @@ render profile, see analysis/translator.md "Render profile"):
    current payload cannot deliver a frame under 40 ms even with instant
    rendering (analysis/dsp-renderer-budget.md): the samples leave the SSI
    and the transfer moves to the 32 MHz route, checked on a real Falcon.
-4. The rest: resolve traps and dispatch misses as they appear.
+4. The rest: resolve traps and dispatch misses as they appear. Last one:
+   `$80E2DF` on the courses with Thwomps (2026-12-31); all 20 courses now run
+   and match the reference frame by frame
+   ([analysis/translator.md](analysis/translator.md), "Are targets still
+   missing?").
 5. Colour math, windows, HDMA CGRAM changes within a frame.
 6. Sound (the S-SMP program and BRR samples; F030CT's SPC700 interpreter).
 

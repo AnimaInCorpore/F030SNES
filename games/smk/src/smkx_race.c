@@ -197,20 +197,25 @@ static int same_layers(const Part *a, const Part *b)
 
 /* The race sets up every frame alike: the same HDMA channels and tables, the
  * same writes at the same lines, only other scroll values and matrices. known
- * is what the last frame that was read row by row had in common with them. A
- * frame with the same has the same parts, and only the values are read. */
+ * is what frames that were read row by row had in common with them. A frame
+ * with the same has the same parts, and only the values are read. Two, as
+ * there are two shapes on courses with animated characters: with the writes
+ * that load them and without. */
 #define LOG_MAX 256
 enum { BOUND, FREE, SCROLL, CENTRE };      /* a register: must be the same; does not matter; $210D-$2114; $211B-$2120 */
 static const uint8_t bound[] = {0x00, 0x01, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x1A, 0x23, 0x24, 0x25,
                                 0x2A, 0x2B, 0x2C, 0x2D, 0x2E, 0x2F};
 #define NBOUND ((int)sizeof bound)
-static struct {
+typedef struct {
     int ok, two, nlog, nseg;
     uint8_t channels, start[NBOUND], dma[8][4], table[2][9];
     uint8_t what[LOG_MAX], value[LOG_MAX];
     uint16_t line[LOG_MAX], reg[LOG_MAX], segline[PPU_OAMSEG_MAX];
     int8_t seg[2];                         /* the OAM of the upper and the lower half */
-} known;
+    Part part[PARTS];
+} Known;
+static Known known[2];
+static const Known *shape_of;              /* the one part[] has the registers of, or 0 */
 
 static const uint8_t matrix_counts[2][5] = {{24, 128 | 84, 7, 128 | 105, 0}, {24, 128 | 84, 28, 128 | 84, 0}};
 
@@ -235,77 +240,80 @@ static int matrices(const PpuInput *in, int players2, const uint8_t *m[2][4])
     return 1;
 }
 
-static void learn(const PpuInput *in)
+static void learn(const PpuInput *in, Known *k)
 {
     static const uint8_t shape[8][2] = {{0, 0}, {0x42, 0x1B}, {0x42, 0x1C}, {0x42, 0x1D}, {0x42, 0x1E}, {0, 0x05}, {0, 0x2C}, {0x44, 0x26}};
     const uint8_t *io = in->io, *m[2][4];
-    known.ok = 0;
-    known.channels = io[0x220C];
-    if ((known.channels & 0x7F) != 0x7E || in->nlog > LOG_MAX || !matrices(in, two, m)) return;
+    k->ok = 0;
+    k->channels = io[0x220C];
+    if ((k->channels & 0x7F) != 0x7E || in->nlog > LOG_MAX || !matrices(in, two, m)) return;
     for (int c = 1; c < 8; c++) {
         const uint8_t *d = io + 0x2300 + c * 16;
-        if (!(known.channels >> c & 1)) continue;
+        if (!(k->channels >> c & 1)) continue;
         if (d[0] != shape[c][0] || d[1] != shape[c][1]) return;
-        known.dma[c][0] = d[0]; known.dma[c][1] = d[1]; known.dma[c][2] = d[4]; known.dma[c][3] = d[7];
+        k->dma[c][0] = d[0]; k->dma[c][1] = d[1]; k->dma[c][2] = d[4]; k->dma[c][3] = d[7];
     }
     for (int c = 0; c < 2; c++) {
         const uint8_t *d = io + 0x2350 + c * 16, *t = bytes_at(in, d[4], d + 2, 9);
         if (!t || t[8]) return;
-        for (int i = 0; i < 9; i++) known.table[c][i] = t[i];
+        for (int i = 0; i < 9; i++) k->table[c][i] = t[i];
     }
-    for (int i = 0; i < NBOUND; i++) known.start[i] = io[0x100 + bound[i]];
+    for (int i = 0; i < NBOUND; i++) k->start[i] = io[0x100 + bound[i]];
     for (int i = 0; i < in->nlog; i++) {
         int line = in->log[i].line, n = in->log[i].reg - 0x2100, w = FREE;
         if (line < TRACK_END + 1 || (line > LOW + 1 && line <= LOW_END)) return;
-        for (int k = 0; k < NBOUND; k++) if (n == bound[k]) w = BOUND;
+        for (int b = 0; b < NBOUND; b++) if (n == bound[b]) w = BOUND;
         if (line <= LOW_END && n >= 0x0D && n <= 0x14) w = SCROLL;
         if (line <= LOW_END && n >= 0x1B && n <= 0x20) w = CENTRE;
-        known.line[i] = (uint16_t)line;
-        known.reg[i] = in->log[i].reg;
-        known.value[i] = in->log[i].value;
-        known.what[i] = (uint8_t)w;
+        k->line[i] = (uint16_t)line;
+        k->reg[i] = in->log[i].reg;
+        k->value[i] = in->log[i].value;
+        k->what[i] = (uint8_t)w;
     }
-    known.seg[0] = known.seg[1] = -1;
+    k->seg[0] = k->seg[1] = -1;
     for (int i = 0; i < in->noamseg; i++) {
-        known.segline[i] = in->oamseg[i].line;
-        if (part[P_TRACK].oam == in->oamseg[i].oam) known.seg[0] = (int8_t)i;
-        if (part[P_LOW].oam == in->oamseg[i].oam) known.seg[1] = (int8_t)i;
+        k->segline[i] = in->oamseg[i].line;
+        if (part[P_TRACK].oam == in->oamseg[i].oam) k->seg[0] = (int8_t)i;
+        if (part[P_LOW].oam == in->oamseg[i].oam) k->seg[1] = (int8_t)i;
     }
-    known.nlog = in->nlog;
-    known.nseg = in->noamseg;
-    known.two = two;
-    known.ok = 1;
+    k->nlog = in->nlog;
+    k->nseg = in->noamseg;
+    k->two = two;
+    for (int i = 0; i < PARTS; i++) k->part[i] = part[i];
+    k->ok = 1;
+    shape_of = k;
 }
 
-static int walk_known(const PpuInput *in)
+static int is_known(const PpuInput *in, const Known *kn)
 {
     const uint8_t *io = in->io, *m[2][4];
-    if (!known.ok || in->nlog != known.nlog || in->noamseg != known.nseg || io[0x220C] != known.channels) return 0;
-    for (int i = 0; i < NBOUND; i++) if (io[0x100 + bound[i]] != known.start[i]) return 0;
+    if (!kn->ok || in->nlog != kn->nlog || in->noamseg != kn->nseg || io[0x220C] != kn->channels) return 0;
+    for (int i = 0; i < NBOUND; i++) if (io[0x100 + bound[i]] != kn->start[i]) return 0;
     for (int c = 1; c < 8; c++) {
-        const uint8_t *d = io + 0x2300 + c * 16, *k = known.dma[c];
-        if (known.channels >> c & 1 && (d[0] != k[0] || d[1] != k[1] || d[4] != k[2] || d[7] != k[3])) return 0;
+        const uint8_t *d = io + 0x2300 + c * 16, *k = kn->dma[c];
+        if (kn->channels >> c & 1 && (d[0] != k[0] || d[1] != k[1] || d[4] != k[2] || d[7] != k[3])) return 0;
     }
     for (int c = 0; c < 2; c++) {
-        const uint8_t *d = io + 0x2350 + c * 16, *t = bytes_at(in, d[4], d + 2, 9), *k = known.table[c];
+        const uint8_t *d = io + 0x2350 + c * 16, *t = bytes_at(in, d[4], d + 2, 9), *k = kn->table[c];
         if (!t) return 0;
         for (int i = 0; i < 9; i++) if (t[i] != k[i]) return 0;
     }
-    for (int i = 0; i < in->noamseg; i++) if (in->oamseg[i].line != known.segline[i]) return 0;
-    if (!matrices(in, known.two, m)) return 0;
+    for (int i = 0; i < in->noamseg; i++) if (in->oamseg[i].line != kn->segline[i]) return 0;
+    if (!matrices(in, kn->two, m)) return 0;
     uint16_t bgofs[8], m7ofs[2] = {in->m7ofs[0], in->m7ofs[1]};
     int16_t m7[6];
     uint8_t bgold = 0, m7old = m[0][3][2 * 83 + 1];
     for (int i = 0; i < 8; i++) bgofs[i] = in->bgofs[i];
     for (int i = 0; i < 6; i++) m7[i] = (int16_t)in->m7[i];
-    const PpuWrite *l = in->log;
-    const uint8_t *what = known.what;
-    for (int i = 0; i < in->nlog; i++, l++) {
-        if (l->line != known.line[i] || l->reg != known.reg[i]) return 0;
-        int w = what[i], v = l->value, n = l->reg & 0xFF;
+    const uint8_t *what = kn->what, *value = kn->value;
+    const uint16_t *line = kn->line, *reg = kn->reg;
+    for (const PpuWrite *l = in->log, *end = l + in->nlog; l != end; l++, value++) {
+        int w = *what++;
+        if (l->line != *line++ || l->reg != *reg++) return 0;
         if (w == FREE) continue;
+        int v = l->value, n = l->reg & 0xFF;
         if (w == BOUND) {
-            if (v != known.value[i]) return 0;
+            if (v != *value) return 0;
         } else if (w == CENTRE) {
             m7[n - 0x1B] = (int16_t)(v << 8 | m7old);
             m7old = (uint8_t)v;
@@ -319,14 +327,16 @@ static int walk_known(const PpuInput *in)
             }
         }
     }
-    two = known.two;                       /* it is one: the parts' kinds and registers are those of the last */
+    two = kn->two;                         /* it is one: the parts' kinds and registers are those of then */
+    if (shape_of != kn) for (int i = 0; i < PARTS; i++) part[i] = kn->part[i];
+    shape_of = kn;
     for (int low = 0; low < 2; low++) {
         Part *sky = &part[low ? P_LOW_SKY : P_SKY], *plane = &part[low ? P_LOW : P_TRACK];
         for (int i = 0; i < 8; i++) sky->bgofs[i] = low ? bgofs[i] : in->bgofs[i];
         for (int i = 0; i < 2; i++) plane->m7ofs[i] = low ? m7ofs[i] : in->m7ofs[i];
         plane->x0 = low ? m7[4] : (int16_t)in->m7[4];
         plane->y0 = low ? m7[5] : (int16_t)in->m7[5];
-        sky->oam = plane->oam = known.seg[low] < 0 ? in->oam : in->oamseg[known.seg[low]].oam;
+        sky->oam = plane->oam = kn->seg[low] < 0 ? in->oam : in->oamseg[kn->seg[low]].oam;
         for (int i = 0; i < 4; i++) plane->m[i] = m[low][i];
     }
     return 1;
@@ -359,11 +369,20 @@ static int walk_rows(const PpuInput *in)
 }
 
 /* 1: a race frame; part[] and two are its */
+static int walk_known(const PpuInput *in)
+{
+    if (shape_of && is_known(in, shape_of)) return 1;
+    for (int i = 0; i < 2; i++) if (&known[i] != shape_of && is_known(in, &known[i])) return 1;
+    return 0;
+}
+
 static int walk(const PpuInput *in)
 {
     static uint8_t rows[4][PPU_H * 2];     /* mat[] as the game's tables have it */
     if (walk_known(in)) { WALKS_AGREE(in); return 1; }
-    if (!walk_rows(in)) { known.ok = 0; return 0; }
+    Known *k = shape_of == &known[0] ? &known[1] : &known[0];     /* the one that was not the last */
+    shape_of = 0;                          /* (part[] changes) */
+    if (!walk_rows(in)) return 0;
     COUNT(RACE_WALKS);
     for (int i = 0; i < 4; i++) {
         for (int row = SKY_END; row < LOW_END; row++) {
@@ -373,7 +392,7 @@ static int walk(const PpuInput *in)
         part[P_TRACK].m[i] = rows[i] + SKY_END * 2;
         part[P_LOW].m[i] = rows[i] + (two ? LOW_SKY_END : LOW) * 2;
     }
-    learn(in);
+    learn(in, k);
     return 1;
 }
 
@@ -868,7 +887,7 @@ static void set_units(int all)
 #define CLEAN_ROWS (PPU_H + RACE_SPARE - TRACK_END)
 #define NO_PIXEL 0xFFFF
 #define NO_WORD 0xFFFF                     /* a pixel outside the course that is empty */
-#define CHANGES 2048
+#define CHANGES 4096                       /* more than a page has missed of them: the whole map is copied */
 static uint16_t clean_memory[(RACE_SPARE + CLEAN_ROWS) * RACE_PITCH] __attribute__((aligned(4)));
 #define CLEAN(row) (clean_memory + (RACE_SPARE + (row) - TRACK_END) * RACE_PITCH + RACE_PAD)
 static int map_valid;
@@ -877,6 +896,7 @@ static uint8_t map_mat[4][MAP_ROWS * 2 + 2] __attribute__((aligned(4)));
 static Part map_part;
 static uint16_t map_word[MAP_PIXELS], map_next[MAP_PIXELS], map_head[256];
 static uint32_t map_bits[256];             /* a character's indices, modulo 32 */
+static uint16_t map_count[256];            /* how many pixels of the map it has */
 static uint16_t change[CHANGES];
 static uint32_t nchange;
 static void forget_all(void);
@@ -900,6 +920,7 @@ static void map_link(uint32_t p)
     if (w == NO_WORD) return;
     map_next[p] = map_head[w >> 6];
     map_head[w >> 6] = (uint16_t)p;
+    map_count[w >> 6]++;
 }
 
 static void find_bits(int tile)
@@ -924,7 +945,7 @@ static void map_paint(void)
 static void map_make(void)
 {
     COUNT(RACE_MAPS);
-    for (int i = 0; i < 256; i++) map_head[i] = NO_PIXEL;
+    for (int i = 0; i < 256; i++) { map_head[i] = NO_PIXEL; map_count[i] = 0; }
     uint32_t p = 0;
     for (int r = LOW; r < LOW_END; r++) {
         const PpuM7Line *l = line_at(r);
@@ -944,12 +965,30 @@ static void map_set(uint32_t p)
     change[nchange++ % CHANGES] = (uint16_t)p;
 }
 
-/* A character's texel has changed */
-static void map_texel_changed(uint32_t w)
+/* Words of the course that have changed: 1 the texel, 2 the character */
+static uint8_t word_changed[16384] __attribute__((aligned(4)));
+
+/* Texels of a character have changed: one way through its pixels for all of
+ * them, as an animated character has most of its 64 changed at once */
+static void map_texels_changed(int tile)
 {
-    int tile = (int)(w >> 6);
-    for (uint32_t p = map_head[tile]; p != NO_PIXEL; p = map_next[p]) if (map_word[p] == w) map_set(p);
-    map_bits[tile] |= 1u << (shadow[w * 2 + 1] & 31);
+    static uint8_t is[64];
+    static uint16_t now[64];
+    for (int k = 0; k < 64; k++) {
+        is[k] = word_changed[tile * 64 + k] & 1;
+        now[k] = colour[shadow[(tile * 64 + k) * 2 + 1]];
+    }
+    const uint16_t *word = map_word, *next = map_next;
+    uint16_t *clean = CLEAN(LOW);
+    uint32_t count = nchange;
+    for (uint32_t p = map_head[tile]; p != NO_PIXEL; p = next[p]) {
+        uint32_t k = word[p] & 63u;
+        if (!is[k]) continue;
+        clean[p + ((p & 0xFF00) >> 8) * (RACE_PITCH - PPU_W)] = now[k];              /* (map_set) */
+        change[count++ % CHANGES] = (uint16_t)p;
+    }
+    nchange = count;
+    find_bits(tile);
 }
 
 /* The course has another character at word w */
@@ -966,6 +1005,7 @@ static void map_tile_changed(uint32_t w)
                 uint16_t *q = &map_head[old >> 6];
                 while (*q != p) q = &map_next[*q];
                 *q = map_next[p];
+                map_count[old >> 6]--;
             }
             map_word[p] = (uint16_t)now;
             if (map_head[now >> 6] == NO_PIXEL) find_bits((int)(now >> 6));
@@ -973,6 +1013,35 @@ static void map_tile_changed(uint32_t w)
             map_set(p);
         }
     }
+}
+
+/* All changed words in one pass over the map, for when another course comes
+ * in: the course select loads it a thousand words a frame, and one by one,
+ * each through its character's list of pixels, they took ten seconds */
+static void map_words_changed(void)
+{
+    uint32_t p = 0;
+    for (int r = LOW; r < LOW_END; r++, p += PPU_W) {
+        const PpuM7Line *l = &line7[r];
+        const uint8_t *row = word_changed + ((((l->vy >> 8) & 1023) >> 3) << 7);
+        int another = 0;
+        for (int i = 0; i < 128 && !another; i++) another = row[i] & 2;
+        if (!another) continue;
+        for (int x = 0; x < PPU_W; x++) {
+            uint32_t now = map_texel(l, x);
+            if (map_word[p + (uint32_t)x] == now) continue;
+            map_word[p + (uint32_t)x] = (uint16_t)now;
+            map_set(p + (uint32_t)x);
+        }
+    }
+    for (int i = 0; i < 256; i++) { map_head[i] = NO_PIXEL; map_count[i] = 0; }
+    for (p = 0; p < MAP_PIXELS; p++) {
+        uint32_t w = map_word[p];
+        if (w == NO_WORD) continue;
+        map_link(p);
+        if (word_changed[w] & 1) map_set(p);
+    }
+    for (int i = 0; i < 256; i++) if (map_head[i] != NO_PIXEL) find_bits(i);
 }
 
 static void map_colour_changed(int index)
@@ -1263,6 +1332,12 @@ static int take_vram(int all)              /* 1: everything is new */
         return 1;
     }
     if (chars_changed) find_changed_chars();
+    if (!n) return 0;
+    static uint32_t noted[256], touched[256], call;
+    static uint8_t texels[256];            /* the characters with another texel */
+    uint32_t steps = 0;                    /* through the map's lists for all this */
+    int ntexels = 0;
+    call++;
     for (int i = 0; i < n; i++) {
         uint32_t w = changed[i];
         uint8_t *b = shadow + w * 2, tile = b[0], texel = b[1];
@@ -1272,12 +1347,33 @@ static int take_vram(int all)              /* 1: everything is new */
         put(w);
         put(1);
         put((uint32_t)b[1] << 8 | b[0]);
-        if (b[1] != texel) note_index(b[1]);
-        if (b[0] != tile) for (int k = 0; k < 64; k++) note_index(shadow[b[0] * 128 + k * 2 + 1]);
-        if (!map_valid) continue;
-        if (b[1] != texel) map_texel_changed(w);
-        if (b[0] != tile) map_tile_changed(w);
+        if (b[1] != texel) {
+            note_index(b[1]);
+            word_changed[w] |= 1;
+            if (touched[w >> 6] != call) {
+                touched[w >> 6] = call;
+                texels[ntexels++] = (uint8_t)(w >> 6);
+                steps += map_count[w >> 6];
+            }
+        }
+        if (b[0] != tile) {
+            word_changed[w] |= 2;
+            steps += PPU_W + map_count[tile];
+        }
     }
+    for (int i = 0; i < n; i++) {          /* (with the texels as they all are now) */
+        uint32_t tile = shadow[changed[i] * 2];
+        if (!(word_changed[changed[i]] & 2) || noted[tile] == call) continue;
+        noted[tile] = call;
+        for (int k = 0; k < 64; k++) note_index(shadow[tile * 128 + (uint32_t)k * 2 + 1]);
+    }
+    if (map_valid && steps > MAP_PIXELS) {
+        map_words_changed();
+    } else if (map_valid) {
+        for (int i = 0; i < ntexels; i++) map_texels_changed(texels[i]);
+        for (int i = 0; i < n; i++) if (word_changed[changed[i]] & 2) map_tile_changed(changed[i]);
+    }
+    for (int i = 0; i < n; i++) word_changed[changed[i]] = 0;
     return 0;
 }
 
@@ -1369,7 +1465,7 @@ static void put_map(Page *p)
 
 #define LIST_UNITS 24576
 #define SLOW_UNITS 16384
-static uint16_t sky_list[LIST_UNITS], list[LIST_UNITS];
+static uint16_t list[LIST_UNITS];
 static uint16_t slow[SLOW_UNITS];          /* characters for one picture */
 static uint32_t picture;                   /* counts them */
 static uint32_t slow_at;
@@ -1417,6 +1513,46 @@ static uint16_t *columns(uint16_t *o, Page *to, int low, int l, Span *span)
     return o;
 }
 
+#ifdef RACE_HOST
+/* (The Falcon's: falcon/smkx_race.s) */
+static int race_columns(const uint16_t **codes, uint16_t *at, int tx, int n, int mask, uint32_t ground)
+{
+    uint32_t regs[REGS] = {0, 0, 0, ground};
+    uint16_t two[8], *o;
+    for (; n; n--, tx++, at += 8) {
+        const uint16_t *c = codes[tx & mask];
+        if (!c) break;
+        if (c == EMPTY) continue;
+        o = call(two, at, c);
+        *o = 0x4E75;
+        race_run(two, regs);
+    }
+    return n;
+}
+#else
+extern int race_columns(const uint16_t **codes, uint16_t *at, int tx, int n, int mask, uint32_t ground);
+#endif
+
+/* The same, but drawn at once: the way of the three layers behind the sprites */
+static void draw_columns(Page *to, int low, int l, Span *span)
+{
+    const Sky *k = &sky[low];
+    int h = part[low ? P_LOW_SKY : P_SKY].bgofs[k->bg[l] * 2] & 0x3FF, fine = h & 7, mask = k->wide[l] ? 63 : 31;
+    int i = (span->from + fine) >> 3, end = (span->to + fine + 7) >> 3;
+    if (i < 0) i = 0;
+    if (end > 33) end = 33;
+    span->from = (int16_t)(i * 8 - fine);
+    span->to = (int16_t)(end * 8 - fine);
+    uint16_t *at = AT(to, k->top, -fine);
+    while (i < end) {
+        int left = race_columns(column[low][l], at + i * 8, (h >> 3) + i, end - i, mask, backdrop);
+        if (!left) return;
+        i = end - left;
+        if (!make_column(low, l, ((h >> 3) + i) & mask)) { obj.stop = 1; return; }
+        race_flush();                      /* (the instruction cache may have what was there before) */
+    }
+}
+
 static void draw_sky(Page *to, int low)
 {
     const Part *p = &part[low ? P_LOW_SKY : P_SKY];
@@ -1441,16 +1577,10 @@ static void draw_sky(Page *to, int low)
     s->version = sky_version;
     s->colours = sky_colours;
     if (!s->nspans) return;
-    uint16_t *o = sky_list;
-    *o++ = 0x263C;                         /* move.l #backdrop,d3 */
-    o = u32(o, backdrop);
     /* What a layer draws beyond the span has the ones in front of it drawn again, too */
     for (int i = 0; i < s->nspans; i++)
-        for (int l = BACK; l <= FRONT; l++) o = columns(o, to, low, l, &s->span[i]);
+        for (int l = BACK; l <= FRONT; l++) draw_columns(to, low, l, &s->span[i]);
     s->nspans = 0;
-    *o = 0x4E75;
-    race_flush();
-    race_run(sky_list, track_regs);
 }
 
 /* ---- Sprites ---------------------------------------------------------------------- */

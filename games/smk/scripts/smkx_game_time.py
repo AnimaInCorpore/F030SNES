@@ -42,6 +42,8 @@ def main() -> None:
             continue
         m = re.match(r"SMKX time ([0-9A-F]{8})((?: [0-9A-F]{8}){7,16})", line.strip())
         if m and state and state[2] == args.state:
+            if pts and pts[-1][0] == int(m.group(1), 16):
+                continue                # after the last frame: the program prints its samples, nothing runs
             v = [int(x, 16) for x in m.group(2).split()]
             pts.append((int(m.group(1), 16), state[1], v, state[3]))
     if len(pts) < 2:
