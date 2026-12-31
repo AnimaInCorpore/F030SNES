@@ -5,13 +5,13 @@ demo (F030TREX `f2116d4`, OPTIMIZATION.md 3.22 and 3.23) keeps textures in
 the DSP, which sends the 68030 the instructions that draw each picture:
 `move.w Rn,(a6)+` for a pixel, `move.l Rn,(a6)+` for two of one colour, with
 the colours in registers. The pixel, colour, run and unit counts below are
-exact, their times a model; a small mock-up draws and measures it (last
-section). The game does not use any of this.
+exact, their times a model; a mock-up measures it, and since the same day the
+game draws its races this way ("In the game", the last section).
 
-**Result:** possible, and for one player worth a prototype once the race
-program samples faster (R2 and R3 in [race-program.md](race-program.md)). It
-costs the DSP and the link more than four planes, but needs no palette of 16
-colours. For two players it gains no time.
+**Result:** the game's races run on it, exact, with 9.8 instead of 2.0
+pictures a second in Grand Prix (emulated). The study's own estimate was more
+careful: it costs the DSP and the link more than four planes, and for two
+players it expected no gain.
 
 ## How it would work
 
@@ -134,7 +134,7 @@ menus'.
 ## The mock-up
 
 RACEMOCK.TOS: one kart to drive on Mario Circuit 1, built like the torus. The
-DSP (`falcon/dsp/racemock.asm`) works a picture ahead; its code comes in by
+DSP (`falcon/dsp/racetc.asm`) works a picture ahead; its code comes in by
 DMA while the 68030 (`src/racemock.c`, `falcon/racemock.s`) draws the picture
 before: the sky's window, the DSP's code, the kart, the map's kart.
 
@@ -156,7 +156,7 @@ What differs from the count above: the plain coding, one set of 14 colours for
 the whole course, pairs only within a row, and a colour without a register
 takes three units (`move.w #colour,(a6)+` and a `nop`). That keeps the DSP's
 loop at 5 cycles a pixel: one `jnr` after the compare catches both the same
-colour again and a colour without a register (`emit` in `racemock.asm`).
+colour again and a colour without a register (`emit` in `racetc.asm`).
 
 **Exact:** 40 pictures (16 of the snapshots' cameras, 24 at and beyond the
 course's edges), 860,160 track pixels, none different from the reference; no
@@ -182,5 +182,102 @@ leaves out the rows' setup, the transmit interrupts and the ring's start and
 end; it has not been profiled yet. The 68030's 14.3 ms are the model's 11.2
 with DMA and the Videl on the bus.
 
-Still open: the runs by call, a DSP profile, sprites of more than one kart,
-and any of it on a real Falcon (above all the link at 32 MHz).
+Still open: the runs by call, a DSP profile, and any of it on a real Falcon
+(above all the link at 32 MHz).
+
+## In the game
+
+`make smkx` draws every race this way (`SMKX_RACE=0`: the four planes as
+before). All other screens keep the four-plane renderer; the runtime changes
+over by itself, and reboots the DSP with the other program each time.
+
+| File | |
+| --- | --- |
+| `src/smkx_race.c`, `.h` | recognises a race's frame and prepares its picture |
+| `falcon/smkx_race.s` | runs the code, record window, Videl modes, the hot loops |
+| `falcon/dsp/racetc.asm` | the mock-up's DSP program; now also works out the rows' coordinates (`$101`) |
+| `tools/race_check.c` | the check against the reference |
+
+**A picture**, once per step of the game, in its frame handler:
+
+1. *Is it a race?* All races have the same frame: sky in rows 0-22, track in
+   23-106, map or second player from 114. The first time, the frame's HDMA and
+   interrupt writes are followed row by row; after that only what may differ is
+   compared. Any other frame goes to the four-plane renderer.
+2. *Order:* changed VRAM words, the colours, and the matrix tables as the game
+   has them go to the DSP. It answers while the game works on its next step.
+3. *Prepare the rest* on a page that is not shown, one of three. The sky, by
+   columns of cells, only where it changed. The 1P map, whose background
+   stands: only the places where sprites were. The sprites, as a list of calls.
+4. *When the DSP is done* (asked at the next step and while the game waits):
+   run its code, then the list, and show the page.
+
+Sprites and sky columns are compiled to 68030 code when they are first needed
+and kept in a ring of 256 KB until the graphics change or the ring comes
+round. The SNES's limits (32 sprites, 34 characters a line), priorities and
+the sprites behind the track are kept.
+
+**Not covered**, and left to the four-plane renderer: other values of the
+race's layer registers than any race here had, and characters of the sky's far
+layers in front of others. Eight such frames in a row end the mode. A DSP that
+does not answer is started again, after the fourth time no more.
+
+### Checks
+
+```sh
+make check-race                                # on the host, the DSP emulated
+make run-smkx SMKX_SNAP_EVERY=50 SMKX_INPUT=...  # a run on the Falcon
+make check-race-run                               # that run's race pictures
+```
+
+- **Host:** the 25 runs of `race-snaps` (15 courses in time trial, Grand Prix,
+  match race, battle), each also with random sprites, and with a ring so small
+  that it always goes round: no pixel differs. Also 11 sequences of 91
+  consecutive frames (not kept in the repository).
+- **Falcon** (emulated): Grand Prix, time trial, two players, match race,
+  battle and the attract demo: all 159 race pictures in their snapshots are
+  exact, none was lost, no timeout. The demo enters and leaves two races by
+  itself. All on RGB; on VGA one picture was looked at, none compared.
+- **What the checks found** on the way: a sprite that reached exactly one row
+  into the black bar was not cleared there, and a digit in the sky could stay
+  old once the ring had dropped its column's code. Random sprites now also come
+  few at a time and at the edges; the small ring is there for the second.
+
+### Times
+
+F030Arcade Hatari v2.6.1-devel (Dec 31 2026, `6754f703`), `--cpu-exact`, RGB,
+link at 32 MHz, no snapshots, scripted input; the race only:
+
+| | four planes: steps/s | pictures/s | true colour: steps/s | pictures/s |
+| --- | ---: | ---: | ---: | ---: |
+| Grand Prix, 1P | 15.4 | 2.0 | 9.8 | 9.8 |
+| the same, `SMKX_RACE_EVERY=2` | | | 11.8 | 5.9 |
+| Time trial (cup 1, course 5) | 26.1 | 3.6 | 14.0 | 13.9 |
+| Grand Prix, 2P | 13.7 | 2.3 | 7.7 | 7.5 |
+
+**The race itself runs slower:** SMK moves one step a frame, and the frame now
+waits for its picture. `SMKX_RACE_EVERY=n` draws every nth step only.
+
+Milliseconds of 68030 time a picture:
+
+| | walk | input | order | sky | sprites | track | list | all |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Grand Prix, 1P | 1.8 | 2.7 | 1.9 | 3.5 | 12.8 | 11.7 | 5.1 | **39.5** |
+| Time trial | 1.8 | 2.0 | 1.9 | 7.2 | 6.7 | 12.0 | 2.7 | **34.2** |
+| Grand Prix, 2P | 1.8 | 2.4 | 2.4 | 10.4 | 11.7 | 22.5 | 6.9 | **58.0** |
+
+Entering a race takes 0.3 s once. The game's own code takes 58 ms a step in
+Grand Prix (52 with four planes), 31 in time trial, 68 for two players: it is
+now the larger half. On a course with sprites behind the track (time trial cup
+1, course 3) a picture costs about 57 ms, as each of their pixels is looked up
+in the track.
+
+The program needs 7.3 MB instead of 5.9, so still a 14 MB machine.
+
+### Open
+
+- A real Falcon: the link at 32 MHz above all. At the start of a race the
+  link is tried at 32 MHz and then at 25 (`link` in the status line).
+- The game's code per step, now what holds the race back.
+- Two players can be tested with scripted input only: the runtime has no second
+  joypad.

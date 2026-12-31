@@ -239,15 +239,17 @@ m7_kernel:				; the DSP renderer's boot image
 	incbin	"ppu.bin"
 M7_KERNEL_WORDS	equ	(*-m7_kernel)/3
 	even
-	ifd	SMKX_LC
+	ifd	SMKX_OWN
 ; The same image padded to the 512 words the DSP's bootstrap takes, for rt_dsp_boot (smkx_dspboot.s: SMK's program
-; booted again after the list compositor's; Dsp_ExecBoot pads it itself at the start), and the compositor's
-; programs in boot format (falcon/dsp/ppu_tile.asm: base, window and LCB builds).
+; booted again after the list compositor's or the race's; Dsp_ExecBoot pads it itself at the start)
 m7_kernel_full:
 	incbin	"ppu.bin"
 	dcb.b	512*3-(*-m7_kernel_full),0
 m7_kernel_full_end:
 m7_kernel_full_bytes:	dc.l	m7_kernel_full_end-m7_kernel_full
+	endif
+	ifd	SMKX_LC
+; The compositor's programs in boot format (falcon/dsp/ppu_tile.asm: base, window and LCB builds).
 ppu_image:
 	incbin	"ppu_tile.bin"
 ppu_image_end:

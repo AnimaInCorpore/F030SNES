@@ -7,7 +7,8 @@ knows them can keep a memory layout and loops the general renderer
 else and as the fallback. Why and what first: `mode7-25fps.md` (the
 budget, what changes between pictures, the Blitter count).
 
-Not yet used by the game. Built and checked on its own:
+Not used by the game, whose races are drawn in true colour since 2026-12-31
+(`race-true-colour.md`, "In the game"). Built and checked on its own:
 
 ```sh
 make test-race    # race frames, tools/race_pack.c, RACETEST.TOS in the patched Hatari

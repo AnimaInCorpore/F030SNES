@@ -3,7 +3,7 @@
  * race-true-colour.md, "The mock-up"). Not the game: no translated code, no
  * opponents, items, laps or sound; the driving is a simple model of its own.
  *
- * The DSP (falcon/dsp/racemock.asm) works one picture ahead: while it samples
+ * The DSP (falcon/dsp/racetc.asm) works one picture ahead: while it samples
  * the track and its code comes in by DMA, the 68030 draws the picture before:
  * the sky's window, the DSP's code, the kart, the map's kart. The camera is
  * the game's: a row's scale and distance from a snapshot, turned around the
@@ -42,7 +42,7 @@ extern const uint8_t rm_ext[], rm_ext_end[];
 enum { KEY_UP = 0x48, KEY_LEFT = 0x4B, KEY_RIGHT = 0x4D, KEY_DOWN = 0x50 };
 
 #define PAGES 3
-#define FLUSH 33                         /* as in racemock.asm */
+#define FLUSH 33                         /* as in racetc.asm */
 #define CODE_UNITS (RM_ROWS * 256 * 3 + 256)
 #define PAGE_UNITS (RM_LINE * RM_LINES)
 
@@ -185,7 +185,7 @@ static void look_from(const Pose *p)
 
 /* The rows' segments for the DSP: as m7_plan, which only the rows at an edge
  * of the course need. */
-static uint32_t words[RM_ROWS * 19], nwords;
+static uint32_t words[RM_ROWS * 19 + 1], nwords;
 
 static void plan(void)
 {
@@ -216,6 +216,7 @@ static void plan(void)
             *w++ = (uint32_t)seg[i].dv;
         }
     }
+    *w++ = 0xFFFFFF;                                /* the end */
     nwords = (uint32_t)(w - words);
 }
 

@@ -3650,3 +3650,29 @@ copy (`rt_vram_sync`); **HDMA tables: not yet in this copy**, `src/smkx_video.c`
 game's tables have was not looked at; take over `rt_wram_lo` and the two bus functions if they are in low WRAM, and look for one-pixel shifts
 in layers scrolled per line. (3) **not yet in this copy**, and the way to find out: `rt_snap_inputs`, `rt_snap_async` in `falcon/smkx_rt.s`,
 `SMKX_SNAP_ASYNC` in `src/smkx_video.c` and the Makefile. (4) off by default here already. (5) not looked at. (6) in this copy.
+
+## From games/smk, 2026-12-31: races in true colour by code the DSP writes, finer VRAM marks, a scripted second joypad
+
+SMK's races have their own renderer (`games/smk/analysis/race-true-colour.md`, "In the game"; `src/smkx_race.c`, `falcon/smkx_race.s`,
+`falcon/dsp/racetc.asm`): Grand Prix 9.8 instead of 2.0 pictures a second, two players 7.5 instead of 2.3, every compared picture exact
+(patched Hatari `v2.6.1-devel (Dec 31 2026)`, `6754f703`; not a physical Falcon).
+
+1. **How:** for each Mode 7 row the DSP samples the texels and sends `move.w`/`move.l Rn,(a6)+` over the SSI into DMA record, 14 colours in
+   registers; the 68030 clears its caches and runs that code. Sprites and sky columns are compiled to 68030 code once and kept in a ring.
+   It pays where a scene has a fixed layout and Mode 7 fills much of it. The price: a step of the game waits for its picture, so SMK's
+   race makes 9.8 steps a second instead of 15.4 (`SMKX_RACE_EVERY=2`: 11.8, with 5.9 pictures).
+2. **C around the pixels cost more than the pixels.** The first version took 119 ms a picture, of which about 23 ms drew; now 39.5. What
+   helped: comparing only what may differ from the frame before instead of following HDMA row by row (18.3 to 1.8 ms), the rows'
+   coordinates worked out by the DSP from the raw matrix tables (22.5 to 1.9), one code for a whole 16 x 16 sprite and one loop in
+   assembly over OAM (40.3 to 12.8), the standing 1P map restored only where sprites were.
+3. **DMA marks VRAM too coarsely:** `rt_m7_mark` marks 256-word pages, and SMK's many short transfers made the comparison read far more than was
+   written. `rt_vram_blocks` (16 words a mark; `M7DIRTY` and `rt_m7_mark` in `falcon/smkx_rt.s`) is what the race's renderer looks at.
+4. **Two traps with code or tiles in a ring:** "its code is gone" is not "it changed" (a digit in the sky stayed old once its column had been
+   dropped), and a check with crowded random sprites does not find what a single sprite at an edge does. The check now also runs with a
+   ring hardly larger than its reserve (`make check-race`).
+5. **A second joypad for scripts:** digits in front of the pad word of an input script go to $421A/$421B (`rt_script_pad2` in
+   `falcon/smkx_rt.s`, `tools/smkx/input_script.py`), so that two-player modes can be reached in tests. `scripts/run_smkx.py --monitor vga`.
+6. The switch is `SMKX_RACE`, as `SMKX_TC` and `src/smkx_tc.c` are the whole-frame true-colour renderer in some ports.
+
+Status here: (3) and (5) are **not yet in this copy**; (3) is of use only to a renderer that compares VRAM itself. Which scenes of this game (1) would
+suit was not looked at.

@@ -31,7 +31,7 @@ space := $(empty) $(empty)
 escape_space = $(subst $(space),\$(space),$(1))
 ROM_ZIP_PREREQUISITE := $(call escape_space,$(ROM_ZIP))
 
-.PHONY: test-race check-lc-model check-lc-play bench-lc-play test-ppu-tile test-lcd tile-snaps check-dsp-model check-lcd-model race-snaps bench-race test-ssi test-ppu all preview test falcon run-hatari verify-hatari smk-assets smkx-source smkx run-smkx play-smkx test-dsp1 test-dsp1-hle test-m7 check-snap check-snaps test-palette check-ref clean
+.PHONY: check-race check-race-run test-race check-lc-model check-lc-play bench-lc-play test-ppu-tile test-lcd tile-snaps check-dsp-model check-lcd-model race-snaps bench-race test-ssi test-ppu all preview test falcon run-hatari verify-hatari smk-assets smkx-source smkx run-smkx play-smkx test-dsp1 test-dsp1-hle test-m7 check-snap check-snaps test-palette check-ref clean
 all: smk-assets
 
 build:
@@ -99,10 +99,23 @@ CROSS_CFLAGS := -m68030 -O2 -ffreestanding -fno-builtin -fno-tree-loop-distribut
   -fomit-frame-pointer -nostdlib -Wall -Wextra -Isrc
 SMKX_C_OBJ := $(SMKX)/snes_ppu.o $(SMKX)/ppu_fast.o $(SMKX)/smkx_video.o $(SMKX)/palette.o \
   $(SMKX)/smkx_m7.o $(SMKX)/m7_plan.o $(SMKX)/dsp1_regions.o $(SMKX)/ppu_dsp.o $(SMKX)/dsp1_native.o
+# SMKX_RACE=1: the race in true colour (analysis/race-true-colour.md, "In the game"); 0: SMK's four-plane renderer
+# draws it, too. Not together with SMKX_LC=1, which wins.
+SMKX_LC ?= 0
+ifeq ($(SMKX_LC),1)
+SMKX_RACE := 0
+endif
+SMKX_RACE ?= 1
+# SMKX_RACE_EVERY=2: a picture of every second step of the game only: fewer pictures, a faster game
+SMKX_RACE_EVERY ?= 1
+ifeq ($(SMKX_RACE),1)
+SMKX_C_OBJ += $(SMKX)/smkx_race.o
+SMKX_RACE_BINS := $(SMKX)/racetc.bin
+endif
 SMKX_RENDER ?= 1            # 0: no rendering at all (timing and reference runs); otherwise smkx_render is called every frame and
                             # throttles itself (src/smkx_video.c)
 
-$(SMKX)/%.o: src/%.c src/snes_ppu.h src/ppu_internal.h src/ppu_fast.h src/palette.h src/smkx_m7.h src/m7_plan.h src/smkx_prof.h src/dsp1_hle.h src/ppu_dsp.h src/dsp1_native.h \
+$(SMKX)/%.o: src/%.c src/snes_ppu.h src/ppu_internal.h src/ppu_fast.h src/palette.h src/smkx_m7.h src/m7_plan.h src/smkx_prof.h src/dsp1_hle.h src/ppu_dsp.h src/dsp1_native.h src/smkx_race.h \
   $(SMKX)/flags.stamp | $(SMKX)/sources.txt
 	$(CROSS_CC) $(CROSS_CFLAGS) $(SMKX_PROF_DEF) -c -o $@ $<
 
@@ -142,7 +155,6 @@ SMKX_PROF_DEF += -DSMKX_RENDER_FROM=$(SMKX_RENDER_FROM)
 SMKX_PACE ?= 1
 # SMKX_LC=1: the list compositor (analysis/list-compositor-smk.md) draws the tile-mode screens it covers in
 # eight planes, SMK's own DSP renderer everything else; 0: SMK's renderer alone, as before
-SMKX_LC ?= 0
 SMKX_LC_BLIT_MIN ?= 24          # blocks of this many groups or more go to the blitter (hog mode); 100000: CPU only
 SMKX_LC_WATCHDOG ?= 307200      # a DSP job not done after this many 1/38400 s (8 s) ends the compositor
 # SMKX_HOLD=1: no exit at the frame limit; the last picture stays on the Videl (scripts/run_smkx.py --until, --screenshot)
@@ -161,13 +173,16 @@ endif
 ifeq ($(SMKX_HOLD),1)
 SMKX_PROF_DEF += -DSMKX_HOLD
 endif
+ifeq ($(SMKX_RACE),1)
+SMKX_PROF_DEF += -DSMKX_RACE -DSMKX_RACE_EVERY=$(SMKX_RACE_EVERY)
+endif
 ifeq ($(SMKX_LC),1)
 SMKX_PROF_DEF += -DSMKX_LC
 SMKX_LC_OBJ := $(SMKX)/tile.o
 SMKX_LC_BINS := $(SMKX)/tile/ppu_tile.bin $(SMKX)/tile/ppu_tilew.bin $(SMKX)/tile/ppu_tilelc.bin $(SMKX)/tile/ppu_tilelcw.bin
 endif
 SMKX_FLAGS := FRAMES=$(SMKX_FRAMES) RENDER=$(SMKX_RENDER) DSP1=$(SMKX_DSP1_DEF) \
-  SNAP_EVERY=$(SMKX_SNAP_EVERY) M7_DSP=$(SMKX_M7_DSP) PROFILE=$(SMKX_PROFILE) DSP1_LOG=$(SMKX_DSP1_LOG) DSP1_HLE=$(SMKX_DSP1_HLE) DSP1_NATIVE=$(SMKX_DSP1_NATIVE) DIAG=$(SMKX_DIAG) WATCH=$(SMKX_WATCH) INPUT=$(SMKX_INPUT) REF_RENDER=$(SMKX_REF_RENDER) RENDER_FROM=$(SMKX_RENDER_FROM) STATUS_EVERY=$(SMKX_STATUS_EVERY) IOSTATS=$(SMKX_IOSTATS) PACE=$(SMKX_PACE) SUMS=$(SMKX_SUMS) LC=$(SMKX_LC) LC_BLIT_MIN=$(SMKX_LC_BLIT_MIN) LC_WATCHDOG=$(SMKX_LC_WATCHDOG) HOLD=$(SMKX_HOLD) VBLSTAT=$(SMKX_VBLSTAT)
+  SNAP_EVERY=$(SMKX_SNAP_EVERY) M7_DSP=$(SMKX_M7_DSP) PROFILE=$(SMKX_PROFILE) DSP1_LOG=$(SMKX_DSP1_LOG) DSP1_HLE=$(SMKX_DSP1_HLE) DSP1_NATIVE=$(SMKX_DSP1_NATIVE) DIAG=$(SMKX_DIAG) WATCH=$(SMKX_WATCH) INPUT=$(SMKX_INPUT) REF_RENDER=$(SMKX_REF_RENDER) RENDER_FROM=$(SMKX_RENDER_FROM) STATUS_EVERY=$(SMKX_STATUS_EVERY) IOSTATS=$(SMKX_IOSTATS) PACE=$(SMKX_PACE) SUMS=$(SMKX_SUMS) LC=$(SMKX_LC) RACE=$(SMKX_RACE) RACE_EVERY=$(SMKX_RACE_EVERY) LC_BLIT_MIN=$(SMKX_LC_BLIT_MIN) LC_WATCHDOG=$(SMKX_LC_WATCHDOG) HOLD=$(SMKX_HOLD) VBLSTAT=$(SMKX_VBLSTAT)
 # A changed switch also removes what it builds: make 3.81 compares whole
 # seconds, and a rebuild within the second of the last link would be skipped.
 # `smkx` then builds the TOS in a sub-make, which looks at the files afresh
@@ -193,7 +208,7 @@ $(SMKX)/info.i: $(SMKX)/sources.txt ../../tools/port_info.py ../../tools/games.p
 
 $(SMKX)/SMKX.TOS: $(SMKX)/sources.txt falcon/smkx_rt.s falcon/smkx_rt.i falcon/smkx_info.s $(SMKX)/info.i falcon/smkx_dsp1.s \
   falcon/smkx_upd.s falcon/smkx_video.s falcon/smkx_m7dsp.s falcon/smkx_dspboot.s falcon/smkx_lcput.s \
-  $(SMKX_LC_OBJ) $(SMKX_LC_BINS) $(SMKX_DSP1_OBJ) $(SMKX_C_OBJ) \
+  falcon/smkx_race.s $(SMKX_RACE_BINS) $(SMKX_LC_OBJ) $(SMKX_LC_BINS) $(SMKX_DSP1_OBJ) $(SMKX_C_OBJ) \
   $(SMKX)/flags.stamp $(SMKX)/oklab555.bin $(SMKX)/ppu.bin $(SMKX)/input.s
 	$(VASM) -Felf -m68030 -quiet -nowarn=62 -Ifalcon -I$(SMKX) -I$(SMKX)/tile -DSMKX_FRAMES=$(SMKX_FRAMES) \
 	  -DSMKX_RENDER=$(SMKX_RENDER) -DSMKX_SNAP_EVERY=$(SMKX_SNAP_EVERY) \
@@ -243,6 +258,20 @@ build/race_blit_audit: tools/race_blit_audit.c src/snes_ppu.c src/snes_ppu.h src
   src/ppu_fast.c src/ppu_fast.h src/palette.c src/palette.h | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tools/race_blit_audit.c src/snes_ppu.c src/ppu_fast.c src/palette.c
 
+# The race in true colour, src/smkx_race.c with the DSP emulated, against the reference (tools/race_check.c); and the
+# same with a ring for its sprites' code that is hardly larger than its reserve, so that it goes round all the time.
+build/race_check build/race_check_ring: tools/race_check.c src/smkx_race.c src/smkx_race.h src/snes_ppu.c src/snes_ppu.h \
+  src/ppu_internal.h src/palette.h src/m7_plan.c src/m7_plan.h | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(if $(findstring ring,$@),-DHEAP_UNITS=36000) $(LDFLAGS) -o $@ tools/race_check.c \
+	  src/snes_ppu.c src/m7_plan.c
+
+# Every run of race-snaps: its frames as they are, and with other sprites at random.
+check-race: build/race_check build/race_check_ring $(SMKX)/smk.sfc
+	@test -d build/census || $(MAKE) --no-print-directory race-snaps
+	@ls -d build/census/*/ | xargs -P 8 -I{} sh -c 'for t in "race_check" "race_check -r 1" "race_check_ring -r 2"; do \
+	  r=$$(build/$$t $(SMKX)/smk.sfc {}F*.BIN 2>&1) || { echo "{} $$t: $$r"; exit 1; }; \
+	  echo "{} $$t: $$(echo "$$r" | head -1)"; done'
+
 build/race_code_audit: tools/race_code_audit.c src/snes_ppu.c src/snes_ppu.h src/ppu_internal.h \
   src/palette.h src/m7_plan.c src/m7_plan.h | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tools/race_code_audit.c src/snes_ppu.c src/m7_plan.c
@@ -260,6 +289,10 @@ build/race_pack: tools/race_pack.c src/snes_ppu.c src/snes_ppu.h src/ppu_interna
 
 check-snap: build/ppu_snap $(SMKX)/oklab555.bin
 	build/ppu_snap $(SMKX)/SNAP.BIN $(SMKX)/smk.sfc $(SMKX)/oklab555.bin
+
+# The race's pictures in the periodic snapshots (SMKX_RACE); check-snaps passes them over.
+check-race-run: build/race_check
+	build/race_check -f $(SMKX)/smk.sfc $(SMKX)/F*.BIN
 
 # Every periodic snapshot (SMKX_SNAP_EVERY), with a PNG of each frame.
 check-snaps: build/ppu_snap $(SMKX)/oklab555.bin
@@ -326,6 +359,8 @@ test-ssi: $(SMKX)/SSITEST.TOS
 
 # The DSP PPU (falcon/dsp/ppu.asm): boot image and the program beyond it.
 $(SMKX)/ppu.bin: falcon/dsp/ppu.asm tools/smkx/dsp_asm.py | $(SMKX)/sources.txt
+	python3 -m tools.smkx.dsp_asm $< $@
+$(SMKX)/racetc.bin: falcon/dsp/racetc.asm tools/smkx/dsp_asm.py | $(SMKX)/sources.txt
 	python3 -m tools.smkx.dsp_asm $< $@
 
 # PT_SNAP=build/smkx/Fnnnnnnn.BIN: PPUTEST also times that frame on the DSP
@@ -432,7 +467,7 @@ $(MOCK)/snap/.stamp: build/ref65816 $(SMKX)/smk.sfc
 $(MOCK)/racemock.dat: build/racemock_data $(MOCK)/snap/.stamp
 	build/racemock_data pack $(SMKX)/smk.sfc $@ $(MOCK)/snap/F00006A4.BIN $(MOCK)/snap/F0000BB8.BIN \
 	  $(MOCK)/snap/F00006A4.BIN $$(ls $(MOCK)/snap/F*.BIN | awk -F/ '$$NF >= "F0000866"')
-$(MOCK)/racemock.bin: falcon/dsp/racemock.asm tools/smkx/dsp_asm.py
+$(MOCK)/racemock.bin: falcon/dsp/racetc.asm tools/smkx/dsp_asm.py
 	mkdir -p $(MOCK)
 	python3 -m tools.smkx.dsp_asm $< $@
 $(MOCK)/m7_plan.o: src/m7_plan.c src/m7_plan.h

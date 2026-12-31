@@ -31,6 +31,7 @@ def main() -> int:
     ap.add_argument("--fast", action="store_true", help="--fast-forward on")
     ap.add_argument("--program", type=Path, default=PROGRAM)
     ap.add_argument("--tag", default="hatari", help="prefix of the log, trace and FIFO files")
+    ap.add_argument("--monitor", choices=("rgb", "vga"), default="rgb")
     ap.add_argument("--parse", type=Path, help="Hatari debugger commands to run at start")
     ap.add_argument("--grep", default="SMKX", help="print log lines containing this")
     ap.add_argument("--until", help="stop waiting once the log contains this text (a SMKX_HOLD=1 build prints "
@@ -53,7 +54,7 @@ def main() -> int:
         str(HATARI), "--machine", "falcon", "--dsp", "emu", "--memsize", "14",
         "--ttram", "0", "--tos", str(TOS), "--fast-boot", "true",
         "--cpu-exact", "true", "--compatible", "true", "--patch-tos", "true",
-        "--monitor", "rgb", "--sound", "off", "--natfeats", "true",
+        "--monitor", args.monitor, "--sound", "off", "--natfeats", "true",
         "--confirm-quit", "off", "--alert-level", "fatal",
         "--fast-forward", "true" if args.fast else "false",
         "--trace", "event", "--trace-file", str(trace), "--cmd-fifo", str(fifo),

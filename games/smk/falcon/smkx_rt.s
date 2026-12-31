@@ -19,6 +19,9 @@
 	xref	smkx_m7_init,smkx_m7_on,smkx_m7_rows,smkx_m7_pages,smkx_m7_timeouts,smkx_m7_ssi
 	xref	smkx_t_pal,smkx_t_smp,smkx_t_up,smkx_t_stream,smkx_thr_stat
 	xdef	rt_m7_dirty,rt_m7_record,rt_m7_record_done,rt_vram_dirty
+	ifd	SMKX_RACE
+	xdef	rt_vram_blocks
+	endif
 	xdef	rt_stuck,rt_vblcount,rt_frames
 	xdef	smkx_oklab
 	xdef	rt_vram,rt_cgram,rt_oam,rt_sram,rt_io_start,rt_irqlog,rt_nirqlog
@@ -34,11 +37,20 @@
 	xdef	rt_dispatch,rt_probe,rt_trap,rt_unsupported,rt_badtable,rt_badexit,rt_noreturn,rt_tableoob
 	xdef	smkx_wram,smkx_rom,smkx_romw
 	ifd	SMKX_LC
+SMKX_OWN	equ	1		; another renderer puts its pictures up itself
+	endif
+	ifd	SMKX_RACE
+SMKX_OWN	equ	1
+	xref	smkx_race_active,smkx_race_page,smkx_race_stat
+	endif
+	ifd	SMKX_OWN
+	xdef	rt_dsp_boot,m7_kernel_full,m7_kernel_full_bytes
+	endif
+	ifd	SMKX_LC
 	xref	smkx_clut8,smkx_lc_active,smkx_lc_window,smkx_lc_stat,smkx_ppu_stat,lc_prof,smkx_tile_stat
 	xdef	rt_plan_dirty,rt_want8,rt_clut8_due,smkx_vid_set_window
 	xdef	smkx_lc_cpu,smkx_lc_blit,smkx_lc_blit_busy,smkx_lc_dcache_clear
-	xdef	rt_dsp_boot,ppu_image,ppu_image_bytes,ppuw_image,ppuw_image_bytes,ppulc_image,ppulc_image_bytes,ppulcw_image,ppulcw_image_bytes
-	xdef	m7_kernel_full,m7_kernel_full_bytes
+	xdef	ppu_image,ppu_image_bytes,ppuw_image,ppuw_image_bytes,ppulc_image,ppulc_image_bytes,ppulcw_image,ppulcw_image_bytes
 	endif
 
 	ifnd	SMKX_FRAMES
@@ -104,8 +116,15 @@ M7DIRTY	macro
 	endm
 	else
 M7DIRTY	macro
+	ifd	SMKX_RACE
+	lsr.w	#5,d4			; the race in true colour looks at 16 words (src/smkx_race.c)
+	lea	rt_vram_blocks,a0
+	st	(a0,d4.w)
+	lsr.w	#4,d4
+	else
 	lsr.w	#8,d4
 	lsr.w	#1,d4
+	endif
 	lea	rt_vram_dirty,a0
 	st	(a0,d4.w)
 	cmpi.w	#64,d4
@@ -298,6 +317,13 @@ rt_build_banks:
 ; rt_main_busy is set from the start. SMK waits for the NMI nowhere else.
 rt_vbl:
 	move.l	2(sp),rt_last_pc		; the interrupted PC, for rt_status
+	ifd	SMKX_RACE
+	bsr	race_vid_mode		; four planes or true colour (falcon/smkx_race.s)
+	tst.b	vid_true
+	beq.s	.tc4
+	sf	rt_clut_due		; true colour has no palette, and entry 0 is its border
+.tc4:
+	endif
 	ifd	SMKX_LC
 	movem.l	d0/a0-a1,-(sp)		; the Videl's plane count follows rt_want8 (smkx_video.s); with
 	bsr	rt_vid_mode		; eight planes its palette is CGRAM (smkx_clut8), not the 16 colours
@@ -372,8 +398,8 @@ rt_present:
 	sub.l	(sp)+,d0
 	add.l	d0,rt_t_render
 	add.l	d0,rt_t_vbl
-	ifd	SMKX_LC
-	cmpi.l	#4,d1			; the list compositor's picture went up
+	ifd	SMKX_OWN
+	cmpi.l	#4,d1			; the list compositor's or the race's picture went up
 	bne.s	.n4
 	addq.l	#1,rt_renders
 	bra.s	.n
@@ -388,6 +414,9 @@ rt_present:
 	bsr	vid_set_base
 	ifd	SMKX_LC
 	sf	rt_want8		; SMK's own frame: four planes again
+	endif
+	ifd	SMKX_RACE
+	sf	rt_want16
 	endif
 	st	rt_clut_due
 .n:	movem.l	(sp)+,d0-d7/a0-a6
@@ -520,13 +549,15 @@ rt_frame:
 	bmi.s	.pad
 	cmp.l	rt_frames,d7
 	bhi.s	.pad
-	move.w	6(a0),rt_script_pad
+	move.l	4(a0),rt_script_pad2	; and rt_script_pad
 	addq.l	#8,rt_script_at
 .pad:	move.w	rt_pad,d7		; auto-joypad read: $4218/$4219 latch here
 	or.w	rt_script_pad,d7
 	move.b	d7,rt_io+$2218
 	lsr.w	#8,d7
 	move.b	d7,rt_io+$2219
+	move.b	rt_script_pad2+1,rt_io+$221A	; joypad 2 exists in scripts only
+	move.b	rt_script_pad2,rt_io+$221B
 	ifd	SMKX_WATCH
 	bsr	rt_watch
 	endif
@@ -864,17 +895,26 @@ rt_render:
 	ifd	SMKX_LC
 	sf	rt_want8
 	endif
+	ifd	SMKX_RACE
+	sf	rt_want16
+	endif
 	bra	.blank
 .drawn:	cmpi.l	#2,d1			; 2: the DSP is drawing it
 	beq	.blank
-	ifd	SMKX_LC
-	cmpi.l	#5,d1			; 5: the list compositor has nothing new
+	ifd	SMKX_OWN
+	cmpi.l	#5,d1			; 5: the list compositor or the race has nothing new
 	beq	.blank
-	cmpi.l	#4,d1			; 4: its ring window is on the Videl already
+	cmpi.l	#4,d1			; 4: its picture is on the Videl already
 	bne.s	.old
 	addq.l	#1,rt_renders
 	bra	.snap
-.old:	sf	rt_want8		; SMK's own frame: four planes
+.old:
+	ifd	SMKX_LC
+	sf	rt_want8		; SMK's own frame: four planes
+	endif
+	ifd	SMKX_RACE
+	sf	rt_want16
+	endif
 	endif
 	addq.l	#1,rt_renders
 	ifd	SMKX_PROFILE
@@ -1158,6 +1198,13 @@ rt_status:
 	moveq	#6,d6
 	bsr	rt_print_longs
 	endif
+	ifd	SMKX_RACE
+	lea	msg_race,a0		; smkx_race_stat (src/smkx_race.h)
+	bsr	rt_print
+	lea	smkx_race_stat,a1
+	moveq	#17,d6
+	bsr	rt_print_longs
+	endif
 	lea	msg_io,a0
 	bsr	rt_print
 	move.l	rt_io_addr,d7
@@ -1207,7 +1254,7 @@ rt_write_dsp1log:
 	rts
 	endif
 
-	ifd	SMKX_LC
+	ifd	SMKX_OWN
 ; rt_print_longs: a1 = longs, d6 = how many; hex, separated by slashes
 rt_print_longs:
 	movem.l	d6-d7/a0-a1,-(sp)
@@ -1281,7 +1328,27 @@ rt_write_snapshot:
 	trap	#1
 	lea	12(sp),sp
 	bra.s	.blk
-.close:	move.w	d7,-(sp)
+.close:
+	ifd	SMKX_RACE
+	jsr	smkx_race_active		; the race's page behind it, for tools/race_check.c
+	tst.l	d0
+	beq.s	.notc
+	pea	snap_race
+	move.l	#8,-(sp)
+	move.w	d7,-(sp)
+	move.w	#$40,-(sp)
+	trap	#1
+	lea	12(sp),sp
+	jsr	smkx_race_page
+	move.l	d0,-(sp)
+	move.l	#272*224*2,-(sp)
+	move.w	d7,-(sp)
+	move.w	#$40,-(sp)
+	trap	#1
+	lea	12(sp),sp
+.notc:
+	endif
+	move.w	d7,-(sp)
 	move.w	#$3e,-(sp)		; Fclose
 	trap	#1
 	addq.l	#4,sp
@@ -2766,6 +2833,23 @@ rt_m7_mark:
 	andi.w	#$7fff,d6
 	sub.l	d2,d7
 	bgt.s	.pg
+	ifd	SMKX_RACE
+	move.w	d4,d6
+	moveq	#15,d7
+	and.w	d6,d7
+	move.l	d3,d2
+	lsr.l	#1,d2
+	add.l	d2,d7
+	subq.l	#1,d7
+	lsr.l	#4,d7			; blocks of 16 words - 1
+	lsr.w	#4,d6
+	andi.w	#$07ff,d6
+	lea	rt_vram_blocks,a1
+.bl:	st	(a1,d6.w)
+	addq.w	#1,d6
+	andi.w	#$07ff,d6
+	dbra	d7,.bl
+	endif
 .x:	movem.l	(sp)+,d2/d6-d7/a1
 	rts
 
@@ -3466,11 +3550,16 @@ rt_print_hex8:
 
 	section	text,code
 	include	'smkx_video.s'
+	ifd	SMKX_OWN
+	include	'smkx_dspboot.s'	; the DSP booted without XBIOS: SMK's program and the others'
+	endif
 	ifd	SMKX_LC
-	include	'smkx_dspboot.s'	; the DSP booted without XBIOS: SMK's program and the compositor's
 	include	'smkx_lcput.s'		; the compositor's walker and block copies
 	endif
 	include	'smkx_m7dsp.s'
+	ifd	SMKX_RACE
+	include	'smkx_race.s'		; the race in true colour
+	endif
 
 	section	text,code
 rt_text_end:
@@ -3616,6 +3705,10 @@ snap_blocks8:
 	dc.l	4+OAMSEG_MAX*OAMSEG_BYTES,rt_noamseg
 	dc.l	0
 	endif
+	ifd	SMKX_RACE
+msg_race:		dc.b	" race ",0
+snap_race:		dc.b	"SMKXRACE"
+	endif
 	ifd	SMKX_LC
 msg_tile:		dc.b	" tile ",0
 msg_lc:			dc.b	" lc ",0
@@ -3666,6 +3759,7 @@ rt_exc_regs:	ds.l	16
 rt_exit_code:	ds.w	1
 rt_old_acia:	ds.l	1
 rt_pad:		ds.w	1		; SNES buttons, $4219 << 8 | $4218
+rt_script_pad2:	ds.w	1		; joypad 2's, just before rt_script_pad
 rt_script_pad:	ds.w	1
 rt_script_at:	ds.l	1
 rt_quit:	ds.b	1
@@ -3783,6 +3877,9 @@ rt_banksys:	ds.b	256
 rt_lotab:	ds.l	256
 rt_hitab:	ds.l	256
 rt_dbr:		ds.b	1		; the data bank, as rt_setdbr set it
+	ifd	SMKX_RACE
+rt_vram_blocks:	ds.b	2048		; per 16 words of VRAM: written, for src/smkx_race.c
+	endif
 rt_vram_dirty:	ds.b	128		; per 256-word VRAM page: src/ppu_fast.c drops its rows
 	even
 rt_io:		ds.b	$6000		; shadows of $2000-$7FFF

@@ -4,8 +4,9 @@
 
 Each entry is FRAME:PAD, both hexadecimal for PAD and decimal for FRAME:
 from that frame on, PAD ($4219 << 8 | $4218; Start = 1000, B = 8000,
-Right = 0100, A = 0080) is ORed into the keyboard's buttons. The table ends
-with -1.
+Right = 0100, A = 0080) is ORed into the keyboard's buttons; digits in front
+of these four are joypad 2's (80008000: both press B). The table ends with
+-1.
 """
 
 import sys

@@ -77,6 +77,10 @@ rt_video_off:
 	clr.b	$ffff8265.w
 	clr.b	vid_eight
 	endif
+	ifd	SMKX_RACE
+	sf	rt_want16		; (all the registers it changes are put back below)
+	sf	vid_true
+	endif
 	lea	vid_save_palette,a0
 	lea	$ffff9800.w,a1
 	moveq	#15,d1

@@ -1,5 +1,5 @@
 ; RACEMOCK.TOS: glue for src/racemock.c (analysis/race-true-colour.md, "The
-; mock-up"). Boots falcon/dsp/racemock.asm, routes DSP transmit -> DMA record
+; mock-up"). Boots falcon/dsp/racetc.asm, routes DSP transmit -> DMA record
 ; (handshake, four tracks, 32 MHz), sets 256 x 240 in true colour, reads the
 ; keyboard, and runs the code the DSP writes. Video, keyboard and the way the
 ; code is run safely follow F030TREX's torus (TREX/torus/torus.s).

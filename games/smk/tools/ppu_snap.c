@@ -59,6 +59,11 @@ int main(int argc, char **argv)
         fprintf(stderr, "%s: not a version %d SMKX snapshot\n", argv[1], PPU_SNAP_VERSION);
         return 2;
     }
+    const long page = 8 + 272 * 224 * 2;   /* RACE_PITCH * PPU_H, src/smkx_race.h */
+    if (n > 12 + page && !memcmp(snap + n - page, "SMKXRACE", 8)) {
+        printf("the race in true colour, not in four planes: make check-race-run compares it\n");
+        return 0;
+    }
     const uint8_t *p = snap + 12;
     const uint8_t *vram = p; p += 65536;
     const uint8_t *cgram = p; p += 512;

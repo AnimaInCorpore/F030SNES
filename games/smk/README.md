@@ -11,8 +11,11 @@ attract demo races (24,000 frames, every snapshot equal to the host render,
 2026-09-24). With scripted input it goes through the menus into a one-player
 Grand Prix race on Mario Circuit 1 (the timing run of 2026-11-14,
 [analysis/mode7-25fps.md](analysis/mode7-25fps.md); its pictures were not
-compared). It is far below playable speed; [ROADMAP.md](ROADMAP.md) has what
-is next.
+compared). Races are drawn in true colour by 68030 code that the DSP writes: about
+10 pictures a second in Grand Prix instead of 2, every compared one exact
+(2026-12-31, emulated; [analysis/race-true-colour.md](analysis/race-true-colour.md)).
+The game itself still runs far below its original speed; [ROADMAP.md](ROADMAP.md)
+has what is next.
 
 ## Source and ROM
 
@@ -68,7 +71,7 @@ procedural artwork remains a renderer test input, not Mario Kart content.
 The game's own program is translated to 68030 code from the ROM and the
 pinned listing (`tools/smkx`), so gameplay, logic and screen design stay the
 original's; only the palette is reduced to 16 colours per frame by the
-four-plane display path. The 16 colours are chosen per frame from the
+four-plane display path (not in races, which are in true colour). The 16 colours are chosen per frame from the
 colours on screen, weighted by pixel count, with k-means in OKLab
 (`src/palette.c`). The translation and the ROM-derived build stay
 untracked.
@@ -88,6 +91,8 @@ make test-dsp1        # translated DSP-1 vs its interpreter
 make test-palette     # adaptive palette
 make check-snap       # SNAP.BIN: Falcon planes vs host render
 make check-snaps      # every Fnnnnnnn.BIN from SMKX_SNAP_EVERY=n, plus PNGs
+make check-race       # the races' renderer on the host, against the reference
+make check-race-run   # the race pictures in the Fnnnnnnn.BIN of a Falcon run
 ```
 
 Design, status and the first runs are in
@@ -100,15 +105,20 @@ a window; the race and every frame it does not cover keep the four-plane path ab
 `make check-dsp-model check-lcd-model check-lc-model test-ppu-tile test-lcd check-lc-play`; record and limits
 in [analysis/list-compositor-smk.md](analysis/list-compositor-smk.md).
 
-The race is getting its own DSP program (`falcon/dsp/race.asm`, not yet used by the game): so far the
+**Races** have their own renderer (`src/smkx_race.c`, `falcon/smkx_race.s`, `falcon/dsp/racetc.asm`): the
+track in true colour by code that the DSP writes, sky and sprites by code compiled once. Two switches:
+`make smkx SMKX_RACE_EVERY=2` draws only every second step of the game (11.8 steps and 5.9 pictures a second in
+Grand Prix instead of 9.8 and 9.8), `SMKX_RACE=0` goes back to four planes (15.4 and 2.0). How it works, times and
+what is open: [analysis/race-true-colour.md](analysis/race-true-colour.md), "In the game".
+
+An earlier way to draw the race in four planes (`falcon/dsp/race.asm`, not used by the game): so far the
 background of the race's Mode 7 rows, checked word for word against the reference with sprites off on race
 frames from the reference interpreter, and timed. `make test-race` makes the frames (the 1P and 2P GP runs),
 packs them (`tools/race_pack.c`) and runs RACETEST.TOS; design, record and next steps in
 [analysis/race-program.md](analysis/race-program.md).
 
-`make play-racemock` opens a mock-up of the other way to draw the race: one kart to drive on Mario
-Circuit 1, the track in true colour by 68030 code that the DSP writes for every picture (cursor keys,
-Backspace back to the start, Esc leaves). `make test-racemock` checks its pictures against the reference and
+`make play-racemock` opens the mock-up from which the races' renderer came: one kart to drive on Mario
+Circuit 1 (cursor keys, Backspace back to the start, Esc leaves). `make test-racemock` checks its pictures against the reference and
 times it. Not the game's code; see [analysis/race-true-colour.md](analysis/race-true-colour.md).
 
 ## Controls
@@ -117,7 +127,9 @@ Keyboard as pad 1, by key position on a QWERTY layout (Atari scancodes):
 arrows = D-pad, X = B, Z = Y, S = A, A = X, Q = L, W = R, Return = Start,
 Space = Select, Esc = quit. `make smkx SMKX_INPUT="1600:8000,1610:0000"`
 adds scripted input: from frame 1600 the pad word `$8000` (B), from 1610
-nothing (`tools/smkx/input_script.py`, from F030SMW).
+nothing (`tools/smkx/input_script.py`, from F030SMW). Digits in front of the
+pad word are joypad 2's (`80008000`: both press B); on the keyboard there is
+only joypad 1.
 
 ## Porting rule
 

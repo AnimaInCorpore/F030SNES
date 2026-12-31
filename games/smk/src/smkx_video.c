@@ -136,8 +136,18 @@ extern int smkx_m7_revive(void);
 extern uint8_t smkx_m7_stale;
 #endif
 
+#ifdef SMKX_RACE
+/* The race in true colour (src/smkx_race.c) */
+#include "smkx_race.h"
+extern int smkx_m7_revive(void);
+extern uint8_t smkx_m7_stale;
+#endif
+
 int smkx_render_poll(void)
 {
+#ifdef SMKX_RACE
+    if (smkx_race_active()) return smkx_race_poll() ? 4 : 0;
+#endif
 #ifdef SMKX_LC
     if (smkx_tile_active()) return smkx_tile_poll() ? 4 : 0;
 #endif
@@ -155,8 +165,8 @@ int smkx_render_poll(void)
  * screen, show it; 2: the DSP is drawing one (show nothing yet); 3: the
  * frame the DSP was drawing is in screen: show it, then call again at once
  * to start the next (no frame-long gap with the DSP idle); with SMKX_LC
- * also 4: the list compositor's ring window is on the Videl already
- * (count a render, snapshot it), 5: the compositor has nothing new.
+ * or SMKX_RACE also 4: the list compositor's or the race's picture is on the
+ * Videl already (count a render, snapshot it), 5: it has nothing new.
  * sync: finish before returning (snapshots, the last frame). */
 /* ---- the render throttle (F030SMW's, src/smkx_video.c) -----------------------------------------------
  * smkx_render is called every frame; it starts a composition only when the renderer's share of the time allows it. A
@@ -219,6 +229,28 @@ static void adapt(void)
 
 static int render_work(uint16_t *screen, int sync);
 
+/* The frame at its start, as the runtime keeps it */
+static void frame_input(PpuInput *in)
+{
+    in->vram = rt_vram;
+    in->cgram = rt_cgram_start;
+    in->oam = rt_oam;
+    in->io = rt_io_start;
+    in->bgofs = rt_bgofs_start;
+    in->m7 = rt_m7_start;
+    in->m7ofs = rt_m7ofs_start;
+    in->abus = ppu_abus_hirom;
+    in->aptr = ppu_aptr_hirom;
+    in->ctx = &bus;
+    in->log = rt_irqlog;
+    in->nlog = rt_nirqlog;
+    in->map = pal.map;
+    in->hist = hist;
+    in->oamseg = rt_oamseg;
+    in->noamseg = (int)rt_noamseg;
+    in->m7sink = 0;
+}
+
 int smkx_render(uint16_t *screen, int sync)
 {
     if (busy) {
@@ -231,6 +263,20 @@ int smkx_render(uint16_t *screen, int sync)
         }
         busy = 0;
     }
+#ifdef SMKX_RACE
+    /* The race's renderer takes the frames it covers: 4: its picture is on the Videl, 5: nothing new. The adaptive
+     * palette starts from fresh counts when the four planes come back. */
+    if (smkx_m7_on) {
+        PpuInput in;
+        frame_input(&in);
+        int t = smkx_race_render(&in, sync);
+        if (t >= 0) {
+            have_hist = 0;
+            pal_ready = 0;
+            return t;
+        }
+    }
+#endif
     if (sync) return render_work(screen, 1);                /* (a snapshot's frame is not throttled) */
     uint32_t t0 = prof_now();
     adapt();
@@ -303,24 +349,8 @@ static int render_work(uint16_t *screen, int sync)
 #endif
 
     PpuInput in;
-    in.vram = rt_vram;
-    in.cgram = rt_cgram_start;
-    in.oam = rt_oam;
-    in.io = rt_io_start;
-    in.bgofs = rt_bgofs_start;
-    in.m7 = rt_m7_start;
-    in.m7ofs = rt_m7ofs_start;
-    in.abus = ppu_abus_hirom;
-    in.aptr = ppu_aptr_hirom;
-    in.ctx = &bus;
-    in.log = rt_irqlog;
-    in.nlog = rt_nirqlog;
-    in.map = pal.map;
-    in.hist = hist;
-    in.oamseg = rt_oamseg;
-    in.noamseg = (int)rt_noamseg;
-    in.m7sink = 0;
-#ifdef SMKX_LC
+    frame_input(&in);
+#if defined SMKX_LC || defined SMKX_RACE
     if (smkx_m7_on && smkx_m7_stale) smkx_m7_revive();      /* (a failure leaves the CPU to draw) */
 #endif
     if (smkx_m7_on) {

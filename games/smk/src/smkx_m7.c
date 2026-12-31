@@ -40,7 +40,7 @@ uint32_t smkx_m7_t_up, smkx_m7_t_stream;    /* last frame: uploads, the stream *
 uint32_t smkx_t_up, smkx_t_stream;          /* the same, cumulative (timing line) */
 uint32_t smkx_m7_npages;                    /* last frame: VRAM pages sent */
 uint8_t smkx_m7_ssi;                        /* the commands go by DMA playback */
-uint8_t smkx_m7_stale;                      /* the list compositor's program runs in the DSP (SMKX_LC) */
+uint8_t smkx_m7_stale;                      /* another program runs in the DSP (SMKX_LC, SMKX_RACE) */
 uint32_t smkx_m7_slots;                     /* last frame: 16-bit words played */
 
 /* The frame's commands as the DSP reads them from the SSI (ppu.asm's
@@ -117,23 +117,31 @@ int smkx_m7_init(void)
     return 1;
 }
 
-#ifdef SMKX_LC
-/* The list compositor ran its own program in the DSP (src/tile/smkx_tile.c booted it): SMK's is booted again
+#if defined SMKX_LC || defined SMKX_RACE
+/* The list compositor (src/tile/smkx_tile.c) or the race (src/smkx_race.c) ran its own program in the DSP: SMK's is booted again
  * (the reset line, the 512-word bootstrap, then the same loader as at the start) and every VRAM page is sent
  * anew. Supervisor mode. A DSP that does not answer leaves the CPU to draw. */
 extern void rt_dsp_boot(const uint8_t *image, uint32_t bytes);
 extern const uint8_t m7_kernel_full[];
 extern const uint32_t m7_kernel_full_bytes;
 
+#ifdef SMKX_LC
 extern uint32_t smkx_tile_stat[];
+#endif
 
 int smkx_m7_revive(void)
 {
+#ifdef SMKX_LC
     uint32_t t0 = prof_now();
+#endif
     rt_dsp_boot(m7_kernel_full, m7_kernel_full_bytes);
     int ok = m7_load();
+#ifdef SMKX_LC
     smkx_tile_stat[7] += prof_now() - t0;
+#endif
+    *(volatile uint8_t *)0xFFFFA203 = 0xC0;     /* the reset has put the interrupt vector back (FEED_VEC, smkx_m7dsp.s) */
     if (!ok) {
+        for (int i = 0; i < 128; i++) rt_vram_dirty[i] = 1;      /* (the CPU's renderer has seen none of it) */
         smkx_m7_on = 0;
         rt_pitch72 = 0;
         *(volatile uint16_t *)0xFFFF820E = 0;

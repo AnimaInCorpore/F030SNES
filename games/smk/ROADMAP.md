@@ -119,6 +119,16 @@ render profile, see analysis/translator.md "Render profile"):
       Next: the input in one burst with the per-line setup on the DSP (R2),
       cell runs and a cheaper TILE0 and c2p (R3), then the sky rows,
       sprites, the kept map and the switch in the runtime.
+      Overtaken by item h.
+   h. Races in true colour (done 2026-12-31, on by default,
+      [analysis/race-true-colour.md](analysis/race-true-colour.md), "In the
+      game"): the DSP writes the 68030 code that draws the track. All race
+      kinds, every compared picture exact; Grand Prix 9.8 pictures a second
+      instead of 2.0, time trial 13.9 instead of 3.6, two players 7.5
+      instead of 2.3 (emulated). The game's steps a second fell from 15.4 to
+      9.8, 26.1 to 14.0 and 13.7 to 7.7, as each waits for its picture. Next:
+      a real Falcon (the link at 32 MHz), then faster game code, which is now
+      the larger half of a step (58 of about 100 ms in Grand Prix).
 3. SSI: 256x224 at 4 planes is 28,672 bytes a frame: 36.45 ms at the
    ideal 1 MB/s-class rate of the current 25.175 MHz clock, 28.67 ms at
    32 MHz. With the 8 sample words per line (32,256 bytes, 41.0 ms) the

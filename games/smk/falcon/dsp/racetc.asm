@@ -1,16 +1,16 @@
-; RACEMOCK: the race's track in true colour, as 68030 code (a mock-up;
-; analysis/race-true-colour.md). The sampling is race.asm's (INSIDE and
-; TILE0 loops, coordinate tables, the VRAM format); instead of the c2p every
-; row's CGRAM indices become the instructions that draw them, as F030TREX's
-; torus does:
+; The race's track in true colour, as 68030 code (analysis/race-true-
+; colour.md): for the game (src/smkx_race.c, SMKX_RACE) and for the mock-up
+; (src/racemock.c). The sampling is race.asm's (INSIDE and TILE0 loops,
+; coordinate tables, the VRAM format); instead of the c2p every row's CGRAM
+; indices become the instructions that draw them, as F030TREX's torus does:
 ;
 ;   move.w Rn,(a6)+                 a pixel
 ;   move.l Rn,(a6)+                 two of one colour
 ;   move.w #colour,(a6)+ and nop    a pixel of a colour that has no register
 ;
-; and rts behind the last row. The registers and a6 are the 68030's business
-; (falcon/racemock.s). The first unit is padding; FLUSH nops push the rts
-; out of the DMA's FIFO.
+; and rts behind the last row. The registers are the 68030's business, and a6
+; if no address comes first. The first unit is padding; FLUSH nops push the
+; rts out of the DMA's FIFO.
 ;
 ; Memory
 ;   X:$0000-$3FFF  Mode 7 VRAM word i as (tile ^ $80) << 16 | texel
@@ -20,20 +20,25 @@
 ;   Y:$0400-$283F  TUB, TVB, T0U, T0V, T0W as in race.asm
 ;   Y:$2840-$2941  LB: the row's 256 CGRAM indices (the loop reads one ahead)
 ;   Y:$2950-       scalars
-;   Y:$3000-$37FF  RING: units on their way out; r6 (m6) is the transmit
+;   Y:$2A00-$37FF  ROWS: the picture's segments
+;   Y:$3800-$3FFF  RING: units on their way out; r6 (m6) is the transmit
 ;                  interrupt's. A fast interrupt cannot test for the end, so
 ;                  it is off while fewer than MARGIN units wait
-;   Y:$3800-$3FFF  ROWS: the picture's segments
 ;
 ; Host commands
 ;   4 PING     answers $524D4B ("RMK")
 ;   5 VRAM7    first VRAM word, count, then the words, low byte = the map's
 ;   6 LOAD     space (0 P, 1 X, 2 Y), address, count, words
 ;  13 TABLES   builds the coordinate tables
-;  14 PICTURE  count, then as many words: for each of HEIGHT rows the number
+;  14 PICTURE  count, then as many words (at most $E00), the rows: the number
 ;              of segments and per segment kind, pixels and, but for FILL, u,
-;              v, du, dv (src/m7_plan.c's M7Seg). The code goes out over the
-;              SSI; then answers its units, padding and rts counted, FLUSH not
+;              v, du, dv (src/m7_plan.c's M7Seg). A row of 0 segments is an
+;              address instead, its high and low word in bits 23-8: movea.l
+;              #address,a6. $100 is no row either: 256 units of a pattern, to
+;              test the link (PATTERN more each, bits 23-8). $101 is a block
+;              of rows as the SNES's registers have them, see bl_row. A
+;              negative number ends the picture. The code goes out over the SSI; then
+;              answers its units, padding and rts counted, FLUSH not
 
 	opt	mex
 	include	'ioequ.inc'
@@ -55,10 +60,26 @@ SDV	equ	$2957
 OUTW	equ	$2958		; the ring's writer
 TOTAL	equ	$2959
 SEGP	equ	$295A		; the next segment in ROWS
-RING	equ	$3000
+PAT	equ	$295B		; the link test's last unit
+SKIP	equ	$295C		; bytes << 8 from a row's end to the next one's
+				; start (LOAD sets it): lea n(a6),a6; 0: none
+BN	equ	$295D		; a block's rows to come
+BP	equ	$295E		;   its next row in ROWS
+BH	equ	$295F		;   h, v, y + 1: << 13
+BV	equ	$2960
+BY	equ	$2961
+BX0	equ	$2962		;   the centre: << 6
+BY0	equ	$2963
+BM	equ	$2964		; a row's A, B, C, D: << 8
+BU	equ	$2968		; an axis: the first pixel's coordinate, its step,
+				; the pixels from-to that are inside; both axes
+BE	equ	$2970		; 56 bits; or where ROWS goes on
+BR	equ	$2973		; the row's inside, from and to
+SEGS	equ	$2975		; the row's segments, as in ROWS
+ROWS	equ	$2A00
+RING	equ	$3800
 RSIZE	equ	2048
-ROWS	equ	$3800
-HEIGHT	equ	84
+PATTERN	equ	$35A7C9
 TIE	equ	14		; SSI CRB: transmit interrupt enable
 MARGIN	equ	288		; more than goes out between two looks: a row takes
 				; up to 6,500 cycles, a unit 32
@@ -89,6 +110,8 @@ start:
 	movep	#$3000,x:m_ipr		; SSI interrupts at level 2
 	clr	a
 	move	a1,y:T0OK
+	move	a1,y:SKIP
+	move	a1,y:BN
 	move	#>RSIZE-1,x0
 	move	x0,m6
 	andi	#$fc,mr			; interrupts on (the transmit one is off)
@@ -365,14 +388,257 @@ pi_in:	move	#RING,r6
 	move	x0,y:TOTAL
 	jclr	#m_tde,x:m_sr,*		; the padding goes out polled: Hatari raises
 	movep	#0,x:m_tx		; the interrupt only once record took a word
-	do	#HEIGHT,pi_e
-	jsr	look
+	clr	a
+	move	a1,y:PAT
+pi_row:	jsr	look
+	move	y:BN,a
+	tst	a
+	jgt	bl_row
+	move	y:SEGP,r1
+	move	#>$100,x0
+	move	y:(r1),a
+	tst	a
+	jlt	pi_e
+	jeq	pi_to
+	cmp	x0,a
+	jeq	pi_ts
+	jgt	pi_bl
 	jsr	row
 	jsr	look
 	jsr	emit
-	nop
-pi_e:	jsr	look
+pi_sk:	move	y:SKIP,x1
+	move	x1,a
+	tst	a
+	jeq	pi_row
 	move	#>RSIZE-1,x0
+	move	x0,m3
+	move	y:OUTW,r3
+	move	#>$4DEE00,x0
+	move	x0,y:(r3)+
+	move	x1,y:(r3)+
+	jsr	em_e
+	jmp	pi_row
+pi_to:	move	#>RSIZE-1,x0		; movea.l #address,a6
+	move	x0,m3
+	move	y:OUTW,r3
+	move	(r1)+
+	move	#>$2C7C00,x0
+	move	x0,y:(r3)+
+	move	y:(r1)+,x0
+	move	x0,y:(r3)+
+	move	y:(r1)+,x0
+	move	x0,y:(r3)+
+	move	r1,y:SEGP
+	jsr	em_e
+	jmp	pi_row
+pi_ts:	move	#>RSIZE-1,x0		; the test pattern
+	move	x0,m3
+	move	y:OUTW,r3
+	move	(r1)+
+	move	r1,y:SEGP
+	move	y:PAT,a
+	move	#>PATTERN,x0
+	do	#256,pi_te
+	add	x0,a
+	move	a1,y:(r3)+
+pi_te:	move	a1,y:PAT
+	jsr	em_e
+	jmp	pi_row
+; ---------------------------------------------------------------------------
+; A block of rows: $101, rows, then h, v and the first row + 1 (<< 13), the
+; centre x, y (<< 6), and per row the matrix A, B, C, D in bits 15-0. In 1/256
+; texels, a product rounded down to 64 as the SNES does:
+;   u = A * h + B * v + B * y + 256 * x,  A more each pixel;  v: C, D, y
+; Outside 0..$3FFFF the course is its tile 0. u and v are linear, so what is
+; inside is one piece of the row; bl_se finds its ends.
+pi_bl:	move	(r1)+
+	move	#BN,r2
+	move	y:(r1)+,x0
+	move	x0,y:(r2)+
+	move	(r2)+
+	do	#5,bl_he
+	move	y:(r1)+,x0
+	move	x0,y:(r2)+
+bl_he:	move	r1,y:BP
+	move	y:BN,a			; ROWS goes on behind the block
+	lsl	a
+	lsl	a
+	move	a1,n1
+	nop
+	move	(r1)+n1
+	move	r1,y:SEGP
+	jmp	pi_row
+
+bl_row:	move	#>1,x0
+	sub	x0,a
+	move	a1,y:BN
+	move	y:BP,r1
+	move	#BM,r2
+	move	#>$80,y1
+	do	#4,bl_ab
+	move	y:(r1)+,x0
+	mpy	x0,y1,a
+	move	a0,y:(r2)+
+bl_ab:	move	r1,y:BP
+	move	#BM,r2
+	move	#BU,r3
+	move	y:BX0,b
+	jsr	bl_ax
+	move	y:BY0,b
+	jsr	bl_ax
+	move	y:BY,a			; y + 1
+	move	#>$2000,x0
+	add	x0,a
+	move	a1,y:BY
+	move	#BU+2,r3		; both axes inside
+	move	#BU+6,r2
+	move	y:(r3)+,a
+	move	y:(r2)+,x0
+	cmp	x0,a
+	tlt	x0,a
+	move	a1,y:BR
+	move	y:(r3)+,b
+	move	y:(r2)+,x0
+	cmp	x0,b
+	tgt	x0,b
+	move	b1,y:BR+1
+	; the segments: r5 counts them, r7 writes
+	move	#SEGS+1,r7
+	move	#0,r5
+	cmp	a,b
+	jgt	bl_in
+	move	#>256,b			; nothing is inside
+	clr	a
+	jsr	bl_t0
+	jmp	bl_dr
+bl_in:	move	a1,b			; in front of it
+	clr	a
+	jsr	bl_t0
+	move	y:BR,a			; inside
+	move	y:BR+1,b
+	move	#>1,x1
+	move	#>$FFFFFF,y1
+	jsr	bl_sg
+	move	y:BR+1,a		; behind it
+	move	#>256,b
+	jsr	bl_t0
+bl_dr:	move	r5,y:SEGS
+	move	y:SEGP,x0
+	move	x0,y:BE			; (row leaves BE alone)
+	move	#SEGS,r1
+	move	r1,y:SEGP
+	jsr	row
+	move	y:BE,x0
+	move	x0,y:SEGP
+	jsr	look
+	jsr	emit
+	jmp	pi_sk
+
+; a segment of pixels a..b - 1, if there are any: of tile 0, its coordinates
+; modulo 2048; or (bl_sg) of kind x1, its coordinates masked with y1
+bl_t0:	move	#>2,x1
+	move	#>2047,y1
+bl_sg:	move	a1,x0			; the first pixel
+	sub	x0,b
+	jle	bl_no
+	move	x1,y:(r7)+
+	move	b1,y:(r7)+
+	move	(r5)+
+	move	#BU,r2
+	move	#BU+4,r4
+	jsr	bl_co
+	move	#BU+4,r2
+	jsr	bl_co
+	move	y:BU+1,a
+	and	y1,a
+	move	a1,y:(r7)+
+	move	y:BU+5,a
+	and	y1,a
+	move	a1,y:(r7)+
+bl_no:	rts
+bl_co:	move	y:(r2)+,b		; start + pixel * step, modulo 2^24
+	move	y:(r2)+,y0
+	mpy	x0,y0,a
+	asr	a
+	move	a0,a
+	add	b,a
+	and	y1,a
+	move	a1,y:(r7)+
+	rts
+
+; an axis: b = its centre, r2 its two coefficients, r3 where the four results
+; go. A coordinate is kept in units of 2^-22: a product rounded down to 64
+; is then its bits from A1's 4 on
+bl_ax:	move	y:(r2)+,x0
+	move	y:(r2)+,x1
+	move	#>$FFFFF0,y1
+	move	y:BH,y0
+	mpy	x0,y0,a
+	and	y1,a
+	move	#0,a0
+	add	a,b
+	move	y:BV,y0
+	mpy	x1,y0,a
+	and	y1,a
+	move	#0,a0
+	add	a,b
+	move	y:BY,y0
+	mpy	x1,y0,a
+	and	y1,a
+	move	#0,a0
+	add	a,b
+	tfr	b,a			; the first pixel's, modulo 2^24
+	asl	a
+	asl	a
+	move	a1,y:(r3)+
+	move	#>$8000,y0
+	mpy	x0,y0,a
+	move	a1,y:(r3)+
+	; a step to the left is one to the right from the other side
+	tst	a
+	jge	bl_ri
+	move	#>$FFFF,a		; 2^18 - 1
+	move	#>$C00000,a0
+	sub	b,a
+	tfr	a,b
+bl_ri:	move	b2,y:BE
+	move	b1,y:BE+1
+	move	b0,y:BE+2
+	jsr	bl_se
+	move	a1,y:(r3)+
+	move	y:BE,b2
+	move	y:BE+1,b1
+	move	y:BE+2,b0
+	move	#>$10000,a		; 2^18
+	sub	a,b
+	jsr	bl_se
+	move	a1,y:(r3)+
+	rts
+
+; a = the first pixel at which b + pixel * |step| is not negative, 0 to 256:
+; halves the way left eight times; the pixels gone are counted in b's lowest
+; bits, 22 of which are free
+bl_se:	tst	b	#>$100000,y0
+	jge	bl_s0
+	mpy	x0,y0,a
+	abs	a
+	move	#>128,a0
+	do	#8,bl_se1
+	add	a,b
+	jlt	bl_s1
+	sub	a,b
+bl_s1:	asr	a
+	nop
+bl_se1:	move	b0,b
+	move	#>$FF,y0
+	and	y0,b
+	move	#>1,a
+	add	b,a
+	rts
+bl_s0:	clr	a
+	rts
+
+pi_e:	move	#>RSIZE-1,x0
 	move	x0,m3
 	move	y:OUTW,r3
 	move	#>$4E7500,x0		; rts
